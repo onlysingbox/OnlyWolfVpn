@@ -1,0 +1,34 @@
+package ir.onlywolf.vpn.core
+
+/** Connection state machine. Stages advance only on real traffic tests. */
+sealed interface ConnectionState {
+    val labelFa: String
+
+    data object Idle : ConnectionState {
+        override val labelFa = "قطع"
+    }
+    data object StartingAether : ConnectionState {
+        override val labelFa = "در حال اتصال Aether…"
+    }
+    data object StartingXray : ConnectionState {
+        override val labelFa = "در حال اتصال Xray…"
+    }
+    data object StartingTun : ConnectionState {
+        override val labelFa = "در حال فعال‌کردن TUN…"
+    }
+    data object Connected : ConnectionState {
+        override val labelFa = "متصل"
+    }
+    /** A core died while connected: TUN stays up, traffic is blackholed. */
+    data class KillSwitch(val reason: String) : ConnectionState {
+        override val labelFa = "Kill switch فعال — ترافیک بلاک شده"
+    }
+    data class Error(val stage: String, val message: String) : ConnectionState {
+        override val labelFa = "خطا در مرحله $stage"
+    }
+
+    val isBusy: Boolean
+        get() = this is StartingAether || this is StartingXray || this is StartingTun
+    val isUp: Boolean
+        get() = this is Connected || this is KillSwitch
+}

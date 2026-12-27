@@ -1,0 +1,54 @@
+package ir.onlywolf.vpn.core
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import java.io.File
+
+/** Supervised child process for a native core (Aether / Xray). */
+class CoreProcess(
+    private val source: LogSource,
+    private val command: List<String>,
+    private val workDir: File,
+    private val env: Map<String, String> = emptyMap(),
+) {
+    @Volatile
+    private var process: Process? = null
+
+    val isAlive: Boolean get() = process?.isAlive == true
+
+    fun start(scope: CoroutineScope) {
+        workDir.mkdirs()
+        val pb = ProcessBuilder(command)
+            .directory(workDir)
+            .redirectErrorStream(true)
+        pb.environment().putAll(env)
+        val p = pb.start()
+        process = p
+        LogBus.log(source, "started: ${command.joinToString(" ")}")
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                p.inputStream.bufferedReader().forEachLine { LogBus.log(source, it) }
+            }
+            val code = runCatching { p.waitFor() }.getOrNull()
+            LogBus.log(source, "process exited (code=$code)")
+        }
+    }
+
+    fun stop() {
+        val p = process ?: return
+        process = null
+        runCatching { p.destroy() }
+        scopeKill(p)
+    }
+
+    private fun scopeKill(p: Process) {
+        Thread {
+            runCatching {
+                if (!p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) {
+                    p.destroyForcibly()
+                }
+            }
+        }.apply { isDaemon = true }.start()
+    }
+}

@@ -1,0 +1,287 @@
+package ir.onlywolf.vpn.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLDecoder
+import java.util.Base64
+import java.util.UUID
+
+/** A saved share-link profile. [outboundJson] is the Xray outbound object. */
+data class Profile(
+    val id: String,
+    val name: String,
+    val protocol: String,
+    val link: String,
+    val outboundJson: String,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id).put("name", name).put("protocol", protocol)
+        .put("link", link).put("outboundJson", outboundJson)
+
+    companion object {
+        fun fromJson(o: JSONObject) = Profile(
+            id = o.getString("id"),
+            name = o.optString("name", "بدون نام"),
+            protocol = o.optString("protocol", "?"),
+            link = o.optString("link", ""),
+            outboundJson = o.getString("outboundJson"),
+        )
+    }
+}
+
+/**
+ * Parses VLESS / VMess / Trojan / Shadowsocks share links into Xray outbound
+ * JSON (pre-v26.12.22 nested vnext/servers format, matching the pinned core).
+ * The dialerProxy sockopt is injected later by [XrayConfig].
+ */
+object ProfileParser {
+
+    fun parse(linkRaw: String): Profile {
+        val link = linkRaw.trim()
+        val outbound = when {
+            link.startsWith("vless://") -> parseVless(link)
+            link.startsWith("vmess://") -> parseVmess(link)
+            link.startsWith("trojan://") -> parseTrojan(link)
+            link.startsWith("ss://") -> parseShadowsocks(link)
+            else -> throw IllegalArgumentException("پروتکل پشتیبانی نمی‌شود (vless/vmess/trojan/ss)")
+        }
+        val name = outbound.remove("_name") as? String
+        val protocol = outbound.getString("protocol")
+        return Profile(
+            id = UUID.randomUUID().toString(),
+            name = name?.takeIf { it.isNotBlank() } ?: protocol.uppercase(),
+            protocol = protocol,
+            link = link,
+            outboundJson = outbound.toString(),
+        )
+    }
+
+    // ---------- VLESS / Trojan (URL-style) ----------
+
+    private fun parseVless(link: String): JSONObject {
+        val u = parseUrl(link.removePrefix("vless://"))
+        val q = u.query
+        val user = JSONObject()
+            .put("id", u.userInfo)
+            .put("encryption", q["encryption"] ?: "none")
+        q["flow"]?.takeIf { it.isNotBlank() }?.let { user.put("flow", it) }
+        val outbound = JSONObject()
+            .put("protocol", "vless")
+            .put("settings", JSONObject().put("vnext", JSONArray().put(
+                JSONObject().put("address", u.host).put("port", u.port)
+                    .put("users", JSONArray().put(user))
+            )))
+            .put("streamSettings", streamSettings(q, defaultSecurity = "none"))
+        outbound.put("_name", u.name)
+        return outbound
+    }
+
+    private fun parseTrojan(link: String): JSONObject {
+        val u = parseUrl(link.removePrefix("trojan://"))
+        val outbound = JSONObject()
+            .put("protocol", "trojan")
+            .put("settings", JSONObject().put("servers", JSONArray().put(
+                JSONObject().put("address", u.host).put("port", u.port)
+                    .put("password", u.userInfo)
+            )))
+            .put("streamSettings", streamSettings(u.query, defaultSecurity = "tls"))
+        outbound.put("_name", u.name)
+        return outbound
+    }
+
+    // ---------- VMess (base64 JSON) ----------
+
+    private fun parseVmess(link: String): JSONObject {
+        val json = JSONObject(String(b64Decode(link.removePrefix("vmess://").substringBefore('#'))))
+        val user = JSONObject()
+            .put("id", json.getString("id"))
+            .put("alterId", json.optString("aid", "0").toIntOrNull() ?: 0)
+            .put("security", json.optString("scy", "auto").ifBlank { "auto" })
+        val q = mutableMapOf<String, String>()
+        q["type"] = json.optString("net", "tcp").ifBlank { "tcp" }
+        q["security"] = if (json.optString("tls") == "tls") "tls" else "none"
+        json.optString("sni").takeIf { it.isNotBlank() }?.let { q["sni"] = it }
+        json.optString("fp").takeIf { it.isNotBlank() }?.let { q["fp"] = it }
+        json.optString("alpn").takeIf { it.isNotBlank() }?.let { q["alpn"] = it }
+        json.optString("host").takeIf { it.isNotBlank() }?.let { q["host"] = it }
+        json.optString("path").takeIf { it.isNotBlank() }?.let { q["path"] = it }
+        if (json.optString("type") == "http") q["headerType"] = "http"
+        val outbound = JSONObject()
+            .put("protocol", "vmess")
+            .put("settings", JSONObject().put("vnext", JSONArray().put(
+                JSONObject()
+                    .put("address", json.getString("add"))
+                    .put("port", json.optString("port").toInt())
+                    .put("users", JSONArray().put(user))
+            )))
+            .put("streamSettings", streamSettings(q, defaultSecurity = "none"))
+        outbound.put("_name", json.optString("ps"))
+        return outbound
+    }
+
+    // ---------- Shadowsocks ----------
+
+    private fun parseShadowsocks(link: String): JSONObject {
+        var rest = link.removePrefix("ss://")
+        var name = ""
+        if ('#' in rest) {
+            name = urlDecode(rest.substringAfter('#'))
+            rest = rest.substringBefore('#')
+        }
+        rest = rest.substringBefore('?') // plugin params are not supported
+        val method: String
+        val password: String
+        val host: String
+        val port: Int
+        if ('@' in rest) {
+            // SIP002: base64(method:password)@host:port  (or plain method:password@)
+            val userInfo = rest.substringBeforeLast('@')
+            val hostPort = rest.substringAfterLast('@')
+            val decoded = if (':' in userInfo) userInfo
+                else String(b64Decode(userInfo))
+            method = decoded.substringBefore(':')
+            password = decoded.substringAfter(':')
+            val hp = splitHostPort(hostPort)
+            host = hp.first; port = hp.second
+        } else {
+            // Legacy: base64(method:password@host:port)
+            val decoded = String(b64Decode(rest))
+            val userInfo = decoded.substringBeforeLast('@')
+            val hostPort = decoded.substringAfterLast('@')
+            method = userInfo.substringBefore(':')
+            password = userInfo.substringAfter(':')
+            val hp = splitHostPort(hostPort)
+            host = hp.first; port = hp.second
+        }
+        val outbound = JSONObject()
+            .put("protocol", "shadowsocks")
+            .put("settings", JSONObject().put("servers", JSONArray().put(
+                JSONObject().put("address", host).put("port", port)
+                    .put("method", method).put("password", password)
+            )))
+        outbound.put("_name", name)
+        return outbound
+    }
+
+    // ---------- stream settings ----------
+
+    private fun streamSettings(q: Map<String, String>, defaultSecurity: String): JSONObject {
+        val network = (q["type"] ?: "tcp").lowercase()
+        val security = (q["security"] ?: defaultSecurity).lowercase()
+        val ss = JSONObject().put("network", network).put("security", security)
+        when (security) {
+            "tls" -> {
+                val tls = JSONObject()
+                q["sni"]?.takeIf { it.isNotBlank() }?.let { tls.put("serverName", it) }
+                q["fp"]?.takeIf { it.isNotBlank() }?.let { tls.put("fingerprint", it) }
+                q["alpn"]?.takeIf { it.isNotBlank() }?.let {
+                    tls.put("alpn", JSONArray(it.split(",").map { s -> s.trim() }))
+                }
+                if (q["allowInsecure"] == "1" || q["insecure"] == "1") {
+                    tls.put("allowInsecure", true)
+                }
+                ss.put("tlsSettings", tls)
+            }
+            "reality" -> {
+                val reality = JSONObject()
+                q["sni"]?.let { reality.put("serverName", it) }
+                reality.put("fingerprint", q["fp"] ?: "chrome")
+                q["pbk"]?.let { reality.put("publicKey", it) }
+                q["sid"]?.let { reality.put("shortId", it) }
+                q["spx"]?.let { reality.put("spiderX", it) }
+                ss.put("realitySettings", reality)
+            }
+        }
+        when (network) {
+            "ws" -> {
+                val ws = JSONObject().put("path", q["path"] ?: "/")
+                q["host"]?.takeIf { it.isNotBlank() }?.let {
+                    ws.put("headers", JSONObject().put("Host", it))
+                }
+                ss.put("wsSettings", ws)
+            }
+            "grpc" -> {
+                val grpc = JSONObject()
+                    .put("serviceName", q["serviceName"] ?: q["path"]?.trim('/') ?: "")
+                if (q["mode"] == "multi") grpc.put("multiMode", true)
+                ss.put("grpcSettings", grpc)
+            }
+            "httpupgrade" -> {
+                val hu = JSONObject().put("path", q["path"] ?: "/")
+                q["host"]?.takeIf { it.isNotBlank() }?.let { hu.put("host", it) }
+                ss.put("httpupgradeSettings", hu)
+            }
+            "xhttp", "splithttp" -> {
+                ss.put("network", "xhttp")
+                val xh = JSONObject().put("path", q["path"] ?: "/")
+                q["host"]?.takeIf { it.isNotBlank() }?.let { xh.put("host", it) }
+                q["mode"]?.takeIf { it.isNotBlank() }?.let { xh.put("mode", it) }
+                ss.put("xhttpSettings", xh)
+            }
+            "tcp" -> {
+                if (q["headerType"] == "http") {
+                    val header = JSONObject().put("type", "http")
+                        .put("request", JSONObject()
+                            .put("path", JSONArray().put(q["path"] ?: "/"))
+                            .put("headers", JSONObject().put(
+                                "Host", JSONArray().put(q["host"] ?: "")
+                            )))
+                    ss.put("tcpSettings", JSONObject().put("header", header))
+                }
+            }
+        }
+        return ss
+    }
+
+    // ---------- helpers ----------
+
+    private data class ParsedUrl(
+        val userInfo: String,
+        val host: String,
+        val port: Int,
+        val query: Map<String, String>,
+        val name: String,
+    )
+
+    private fun parseUrl(rest: String): ParsedUrl {
+        var s = rest
+        var name = ""
+        if ('#' in s) {
+            name = urlDecode(s.substringAfter('#'))
+            s = s.substringBefore('#')
+        }
+        var query = emptyMap<String, String>()
+        if ('?' in s) {
+            query = s.substringAfter('?').split('&').filter { it.isNotBlank() }
+                .associate {
+                    urlDecode(it.substringBefore('=')) to
+                        urlDecode(it.substringAfter('=', ""))
+                }
+            s = s.substringBefore('?')
+        }
+        val userInfo = urlDecode(s.substringBeforeLast('@'))
+        val hostPort = s.substringAfterLast('@').substringBefore('/')
+        val (host, port) = splitHostPort(hostPort)
+        return ParsedUrl(userInfo, host, port, query, name)
+    }
+
+    private fun splitHostPort(hostPort: String): Pair<String, Int> {
+        val hp = hostPort.trim()
+        return if (hp.startsWith("[")) {
+            val host = hp.substringAfter('[').substringBefore(']')
+            val port = hp.substringAfter("]:").toInt()
+            host to port
+        } else {
+            hp.substringBeforeLast(':') to hp.substringAfterLast(':').toInt()
+        }
+    }
+
+    private fun urlDecode(s: String): String =
+        runCatching { URLDecoder.decode(s, "UTF-8") }.getOrDefault(s)
+
+    private fun b64Decode(s: String): ByteArray {
+        val cleaned = s.trim().replace('-', '+').replace('_', '/')
+        val padded = cleaned + "=".repeat((4 - cleaned.length % 4) % 4)
+        return Base64.getDecoder().decode(padded)
+    }
+}
