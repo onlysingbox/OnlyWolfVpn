@@ -1,0 +1,25 @@
+# Gradle / Android
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Native cores are fetched/built in CI, never committed
+app/src/main/jniLibs/
+*.so
+*.apk
+*.aab
+
+# Secrets / local config — never commit server configs or credentials
+*.keystore
+*.jks
+keystore.properties
+secrets.properties
+
+# OS
+.DS_Store
