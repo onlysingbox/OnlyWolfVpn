@@ -186,6 +186,9 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.kotlinx.coroutines.android)
+    // Tor daemon (libtor.so executable, both ABIs) and Psiphon tunnel-core.
+    implementation("info.guardianproject:tor-android:0.4.9.11")
+    implementation("ca.psiphon:psiphontunnel:2.0.41")
     testImplementation(libs.junit)
     testImplementation(libs.org.json)
 }
@@ -280,3 +283,26 @@ val fetchArmv7Cores by tasks.registering(Exec::class) {
     )
 }
 tasks.named("preBuild") { dependsOn(fetchArmv7Cores) }
+
+// Psiphon embedded bootstrap server entries, fetched at build time from a
+// pinned revision (sha256 verified); not committed (large, regenerable,
+// Psiphon's data). startTunneling() takes this list; tunnel-core refreshes
+// it from inside the tunnel / remote server list afterwards.
+val fetchPsiphonEntries by tasks.registering(Exec::class) {
+    val out = layout.projectDirectory.file("src/main/assets/psiphon_server_entries.txt").asFile
+    outputs.file(out)
+    onlyIf { !out.exists() || out.length() == 0L }
+    workingDir = rootProject.projectDir
+    commandLine(
+        "bash", "-c", """
+        set -euxo pipefail
+        mkdir -p app/src/main/assets
+        curl -fsSL -o /tmp/psiphon_server_entries.txt \
+          https://raw.githubusercontent.com/mbm110/MSN-GUARD/a6379f5d060bc7ca48a4c4ee015648afc8c07a05/app/src/main/assets/server_entries.txt
+        echo "6d6d10c4ef8eaf656cb9614513568f40d5590477fc25215507517d51fc6a293e  /tmp/psiphon_server_entries.txt" | sha256sum -c -
+        cp /tmp/psiphon_server_entries.txt app/src/main/assets/psiphon_server_entries.txt
+        wc -l app/src/main/assets/psiphon_server_entries.txt
+        """.trimIndent()
+    )
+}
+tasks.named("preBuild") { dependsOn(fetchPsiphonEntries) }

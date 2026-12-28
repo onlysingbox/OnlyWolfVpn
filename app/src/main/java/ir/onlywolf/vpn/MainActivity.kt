@@ -328,6 +328,9 @@ private fun stateLabel(state: ConnectionState, fa: Boolean): String = when (stat
     ConnectionState.Idle -> if (fa) "قطع" else "Disconnected"
     ConnectionState.StartingAether -> if (fa) "در حال اتصال Aether…" else "Connecting Aether…"
     ConnectionState.StartingXray -> if (fa) "در حال اتصال Xray…" else "Connecting Xray…"
+    ConnectionState.StartingPsiphon -> if (fa) "در حال اتصال سایفون…" else "Connecting Psiphon…"
+    ConnectionState.StartingTor -> if (fa) "در حال اتصال تور…" else "Connecting Tor…"
+    ConnectionState.StartingProxy -> if (fa) "در حال اتصال پروکسی اول…" else "Connecting first-hop proxy…"
     ConnectionState.StartingTun -> if (fa) "در حال فعال‌کردن TUN…" else "Activating TUN…"
     ConnectionState.Connected -> if (fa) "متصل" else "Connected"
     is ConnectionState.Recovering ->
@@ -372,6 +375,13 @@ private fun WolfApp() {
     var aetherSni by remember { mutableStateOf(prefs.getString("aether_sni", "") ?: "") }
     var aetherTransport by remember { mutableStateOf(prefs.getString("aether_transport", "h3") ?: "h3") }
     var aetherFragment by remember { mutableStateOf(prefs.getBoolean("aether_fragment", true)) }
+    var engine by remember { mutableStateOf(prefs.getString("engine", "xray") ?: "xray") }
+    var proxyEnabled by remember { mutableStateOf(prefs.getBoolean("proxy_enabled", false)) }
+    var proxyType by remember { mutableStateOf(prefs.getString("proxy_type", "socks5") ?: "socks5") }
+    var proxyHost by remember { mutableStateOf(prefs.getString("proxy_host", "") ?: "") }
+    var proxyPort by remember { mutableStateOf(prefs.getString("proxy_port", "") ?: "") }
+    var proxyUser by remember { mutableStateOf(prefs.getString("proxy_user", "") ?: "") }
+    var proxyPass by remember { mutableStateOf(prefs.getString("proxy_pass", "") ?: "") }
     var peerMasque by remember { mutableStateOf(prefs.getString("aether_peer_masque", "") ?: "") }
     var peerWg by remember { mutableStateOf(prefs.getString("aether_peer_wg", "") ?: "") }
     var bestEndpoint by remember { mutableStateOf(prefs.getString("aether_best_endpoint", "") ?: "") }
@@ -400,10 +410,10 @@ private fun WolfApp() {
     var tab by remember { mutableIntStateOf(0) }
     var showAddDialog by remember { mutableStateOf(false) }
 
-    fun startVpn(profile: Profile) {
+    fun startVpn(profile: Profile?) {
         val intent = Intent(context, WolfVpnService::class.java).apply {
             action = WolfVpnService.ACTION_CONNECT
-            putExtra(WolfVpnService.EXTRA_OUTBOUND_JSON, profile.outboundJson)
+            putExtra(WolfVpnService.EXTRA_OUTBOUND_JSON, profile?.outboundJson ?: "")
         }
         ContextCompat.startForegroundService(context, intent)
     }
@@ -415,7 +425,7 @@ private fun WolfApp() {
             scope.launch {
                 val list = store.profiles.first()
                 val sel = store.selectedId.first()
-                list.firstOrNull { it.id == sel }?.let { startVpn(it) }
+                startVpn(list.firstOrNull { it.id == sel })
             }
         }
     }
@@ -451,6 +461,17 @@ private fun WolfApp() {
                                 state = state,
                                 profiles = profiles,
                                 selectedId = selectedId,
+                                engine = engine,
+                                onEngineChange = {
+                                    engine = it
+                                    prefs.edit().putString("engine", it).apply()
+                                },
+                                aetherProtocol = aetherProtocol,
+                                onAetherProtocolChange = {
+                                    aetherProtocol = it
+                                    prefs.edit().putString("aether_protocol", it).apply()
+                                },
+                                proxyEnabled = proxyEnabled,
                                 onConnectClick = {
                                     when {
                                         state.isUp || state.isBusy -> {
@@ -461,7 +482,7 @@ private fun WolfApp() {
                                             }
                                             context.startService(intent)
                                         }
-                                        selectedProfile == null -> showAddDialog = true
+                                        engine == "xray" && selectedProfile == null -> showAddDialog = true
                                         else -> {
                                             val prepare = VpnService.prepare(context)
                                             if (prepare != null) {
@@ -524,6 +545,36 @@ private fun WolfApp() {
                                 onFragmentChange = {
                                     aetherFragment = it
                                     prefs.edit().putBoolean("aether_fragment", it).apply()
+                                },
+                                proxyEnabled = proxyEnabled,
+                                onProxyEnabledChange = {
+                                    proxyEnabled = it
+                                    prefs.edit().putBoolean("proxy_enabled", it).apply()
+                                },
+                                proxyType = proxyType,
+                                onProxyTypeChange = {
+                                    proxyType = it
+                                    prefs.edit().putString("proxy_type", it).apply()
+                                },
+                                proxyHost = proxyHost,
+                                onProxyHostChange = {
+                                    proxyHost = it
+                                    prefs.edit().putString("proxy_host", it.trim()).apply()
+                                },
+                                proxyPort = proxyPort,
+                                onProxyPortChange = {
+                                    proxyPort = it
+                                    prefs.edit().putString("proxy_port", it.trim()).apply()
+                                },
+                                proxyUser = proxyUser,
+                                onProxyUserChange = {
+                                    proxyUser = it
+                                    prefs.edit().putString("proxy_user", it.trim()).apply()
+                                },
+                                proxyPass = proxyPass,
+                                onProxyPassChange = {
+                                    proxyPass = it
+                                    prefs.edit().putString("proxy_pass", it).apply()
                                 },
                                 peerMasque = peerMasque,
                                 onPeerMasqueChange = {
@@ -666,6 +717,11 @@ private fun HomeScreen(
     state: ConnectionState,
     profiles: List<Profile>,
     selectedId: String?,
+    engine: String,
+    onEngineChange: (String) -> Unit,
+    aetherProtocol: String,
+    onAetherProtocolChange: (String) -> Unit,
+    proxyEnabled: Boolean,
     onConnectClick: () -> Unit,
     onAddClick: () -> Unit,
     onSelect: (String) -> Unit,
@@ -760,7 +816,43 @@ private fun HomeScreen(
 
         Spacer(Modifier.height(18.dp))
 
-        ConnectButton(state = state, fa = fa, onClick = onConnectClick)
+        // Like Omid's screenshot: vertical oval selectors beside the
+        // connect circle. Left = Aether protocol, right = engine
+        // (Xray / Psiphon / Tor / Aether). Forced LTR so left/right
+        // stay put in Persian mode too.
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OvalSelector(
+                    palette = palette,
+                    options = listOf(
+                        OvalOption("auto", "⚡", "Auto"),
+                        OvalOption("masque", "◎", "MASQUE"),
+                        OvalOption("wg", "⬢", "WG"),
+                        OvalOption("gool", "⇥", "Gool"),
+                    ),
+                    selected = aetherProtocol,
+                    enabled = !state.isBusy && !state.isUp,
+                    onSelect = onAetherProtocolChange,
+                )
+                ConnectButton(state = state, fa = fa, onClick = onConnectClick)
+                OvalSelector(
+                    palette = palette,
+                    options = listOf(
+                        OvalOption("xray", "✕", "Xray"),
+                        OvalOption("psiphon", "Ψ", "Psiphon"),
+                        OvalOption("tor", "🧅", "Tor"),
+                        OvalOption("aether", "⬢", "Aether"),
+                    ),
+                    selected = engine,
+                    enabled = !state.isBusy && !state.isUp,
+                    onSelect = onEngineChange,
+                )
+            }
+        }
 
         if (state is ConnectionState.Connected && connectedAtMs > 0L) {
             val totalSec = ((nowMs - connectedAtMs).coerceAtLeast(0L)) / 1000
@@ -819,12 +911,17 @@ private fun HomeScreen(
 
         Spacer(Modifier.height(12.dp))
 
-        val aetherDone = state is ConnectionState.StartingXray ||
-            state is ConnectionState.StartingTun || state.isUp
-        val xrayDone = state is ConnectionState.StartingTun || state.isUp
-        Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-            StageStatus(strings, "Aether", state is ConnectionState.StartingAether, aetherDone)
-            StageStatus(strings, "Xray", state is ConnectionState.StartingXray, xrayDone)
+        val engineActive = state is ConnectionState.StartingXray ||
+            state is ConnectionState.StartingPsiphon ||
+            state is ConnectionState.StartingTor
+        val firstDone = engineActive || state is ConnectionState.StartingTun || state.isUp
+        val engineDone = state is ConnectionState.StartingTun || state.isUp
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            StageStatus(strings, if (proxyEnabled && engine != "aether") "Proxy" else "Aether",
+                state is ConnectionState.StartingAether ||
+                    state is ConnectionState.StartingProxy, firstDone)
+            StageStatus(strings, engine.replaceFirstChar { it.uppercase() },
+                engineActive, engineDone)
             StageStatus(strings, "TUN", state is ConnectionState.StartingTun,
                 state is ConnectionState.Connected)
         }
@@ -1022,6 +1119,56 @@ private fun formatRate(bytesPerSec: Long): String = when {
     else -> "$bytesPerSec B"
 }
 
+
+private data class OvalOption(val id: String, val icon: String, val label: String)
+
+/** Vertical oval selector like Omid's screenshot: dark pill, icons
+ *  stacked, selected one highlighted teal with its label. */
+@Composable
+private fun OvalSelector(
+    palette: Palette,
+    options: List<OvalOption>,
+    selected: String,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(40.dp))
+            .background(Color(0xFF0B1E3A).copy(alpha = 0.85f))
+            .border(1.dp, Cyan.copy(alpha = 0.35f), RoundedCornerShape(40.dp))
+            .padding(horizontal = 6.dp, vertical = 12.dp),
+    ) {
+        options.forEach { option ->
+            val isSelected = option.id == selected
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(
+                        if (isSelected) Brush.verticalGradient(listOf(Teal, Color(0xFF0F766E)))
+                        else Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+                    )
+                    .clickable(enabled = enabled) { onSelect(option.id) }
+                    .padding(horizontal = 8.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    option.icon,
+                    color = if (isSelected) Color.White else Cyan.copy(alpha = 0.85f),
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (isSelected) {
+                    Text(option.label, color = Color.White, fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ConnectButton(state: ConnectionState, fa: Boolean, onClick: () -> Unit) {
     val colors = when {
@@ -1038,7 +1185,7 @@ private fun ConnectButton(state: ConnectionState, fa: Boolean, onClick: () -> Un
     }
     Box(
         modifier = Modifier
-            .size(190.dp)
+            .size(168.dp)
             .shadow(24.dp, CircleShape)
             .clip(CircleShape)
             .background(Brush.radialGradient(colors))
@@ -1124,6 +1271,18 @@ private fun SettingsScreen(
     onTransportChange: (String) -> Unit,
     aetherFragment: Boolean,
     onFragmentChange: (Boolean) -> Unit,
+    proxyEnabled: Boolean,
+    onProxyEnabledChange: (Boolean) -> Unit,
+    proxyType: String,
+    onProxyTypeChange: (String) -> Unit,
+    proxyHost: String,
+    onProxyHostChange: (String) -> Unit,
+    proxyPort: String,
+    onProxyPortChange: (String) -> Unit,
+    proxyUser: String,
+    onProxyUserChange: (String) -> Unit,
+    proxyPass: String,
+    onProxyPassChange: (String) -> Unit,
     peerMasque: String,
     onPeerMasqueChange: (String) -> Unit,
     peerWg: String,
@@ -1243,6 +1402,74 @@ private fun SettingsScreen(
                     Switch(checked = aetherFallback, onCheckedChange = onFallbackChange)
                 }
                 Text(strings.fallbackHint, color = palette.subText, fontSize = 12.sp)
+            }
+        }
+
+
+        SettingsCard(palette) {
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            if (fa) "پروکسی اول (هاپ اول)" else "First-hop proxy",
+                            color = palette.text, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            if (fa) "اول پروکسی وصل می‌شود، بعد سایفون/تور/Xray از داخل آن. خاموش = اول Aether."
+                            else "Proxy connects first, then Psiphon/Tor/Xray through it. Off = Aether first.",
+                            color = palette.subText, fontSize = 12.sp,
+                        )
+                    }
+                    Switch(checked = proxyEnabled, onCheckedChange = onProxyEnabledChange)
+                }
+                if (proxyEnabled) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ChoiceChip(palette, "SOCKS5", proxyType == "socks5") { onProxyTypeChange("socks5") }
+                        ChoiceChip(palette, "HTTP", proxyType == "http") { onProxyTypeChange("http") }
+                        ChoiceChip(palette, "HTTPS", proxyType == "https") { onProxyTypeChange("https") }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = proxyHost,
+                            onValueChange = { onProxyHostChange(it.filter { c -> !c.isWhitespace() }) },
+                            placeholder = { Text("1.2.3.4") },
+                            label = { Text(if (fa) "هاست پروکسی" else "Proxy host") },
+                            singleLine = true,
+                            modifier = Modifier.weight(2f),
+                        )
+                        OutlinedTextField(
+                            value = proxyPort,
+                            onValueChange = { onProxyPortChange(it.filter { c -> c.isDigit() }) },
+                            placeholder = { Text("1080") },
+                            label = { Text(if (fa) "پورت" else "Port") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = proxyUser,
+                            onValueChange = { onProxyUserChange(it.filter { c -> !c.isWhitespace() }) },
+                            label = { Text(if (fa) "نام کاربری (اختیاری)" else "Username (optional)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = proxyPass,
+                            onValueChange = onProxyPassChange,
+                            label = { Text(if (fa) "رمز (اختیاری)" else "Password (optional)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
             }
         }
 

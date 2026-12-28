@@ -8,7 +8,7 @@ import java.util.Date
 import java.util.Locale
 
 enum class LogSource(val label: String) {
-    SYSTEM("سیستم"), AETHER("Aether"), XRAY("Xray"), TUN("TUN")
+    SYSTEM("سیستم"), AETHER("Aether"), XRAY("Xray"), PSIPHON("Psiphon"), TOR("Tor"), PROXY("Proxy"), TUN("TUN")
 }
 
 data class LogLine(val time: String, val source: LogSource, val text: String)

@@ -82,14 +82,9 @@ class WolfVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_CONNECT -> {
-                val outbound = intent.getStringExtra(EXTRA_OUTBOUND_JSON)
-                if (outbound.isNullOrBlank()) {
-                    setState(ConnectionState.Error("پروفایل", "کانفیگی انتخاب نشده"))
-                    stopSelf()
-                } else {
-                    startForegroundCompat("در حال اتصال…")
-                    connect(outbound)
-                }
+                val outbound = intent.getStringExtra(EXTRA_OUTBOUND_JSON) ?: ""
+                startForegroundCompat("در حال اتصال…")
+                connect(outbound)
             }
             ACTION_DISCONNECT -> disconnect(userInitiated = true)
             ACTION_FIND_BEST -> {
@@ -123,180 +118,134 @@ class WolfVpnService : VpnService() {
 
     // ---------------- connection sequence ----------------
 
+
+    // Engine chosen on the home screen right oval: xray (default, as
+    // before), psiphon, tor, or aether-only. First hop is Aether, unless
+    // the user enabled a first-hop HTTP/HTTPS/SOCKS5 proxy in Settings,
+    // in which case the proxy connects first and the engine dials
+    // through it. TUN is always last.
+    private var engine: String = "xray"
+    private var finalSocksPort: Int = XrayConfig.SOCKS_INBOUND_PORT
+    private var tor: CoreProcess? = null
+    private var psiphon: ca.psiphon.PsiphonTunnel? = null
+    @Volatile private var psiphonConnected = false
+    @Volatile private var psiphonSocksPort = 0
+    private var firstHopProxy: ProxySettings? = null
+
+    data class ProxySettings(
+        val type: String, val host: String, val port: Int,
+        val user: String, val pass: String,
+    ) {
+        fun url(): String {
+            val auth = if (user.isNotBlank()) {
+                java.net.URLEncoder.encode(user, "UTF-8") + ":" +
+                    java.net.URLEncoder.encode(pass, "UTF-8") + "@"
+            } else ""
+            return "$type://$auth$host:$port"
+        }
+        /** Xray outbound for this proxy (dialerProxy target). */
+        fun xrayOutboundJson(): String {
+            val server = org.json.JSONObject()
+                .put("address", host).put("port", port)
+            if (user.isNotBlank()) {
+                server.put("users", org.json.JSONArray().put(
+                    org.json.JSONObject().put("user", user).put("pass", pass)))
+            }
+            val out = org.json.JSONObject()
+                .put("protocol", if (type == "socks5") "socks" else "http")
+                .put("settings", org.json.JSONObject().put(
+                    "servers", org.json.JSONArray().put(server)))
+            if (type == "https") {
+                out.put("streamSettings", org.json.JSONObject()
+                    .put("security", "tls")
+                    .put("tlsSettings", org.json.JSONObject()
+                        .put("serverName", host)))
+            }
+            return out.toString()
+        }
+    }
+
+    private fun readProxySettings(
+        prefs: android.content.SharedPreferences,
+    ): ProxySettings? {
+        if (!prefs.getBoolean("proxy_enabled", false)) return null
+        val type = prefs.getString("proxy_type", "socks5") ?: "socks5"
+        val host = (prefs.getString("proxy_host", "") ?: "").trim()
+        val port = (prefs.getString("proxy_port", "") ?: "").trim().toIntOrNull()
+        if (host.isBlank() || port == null || port !in 1..65535 ||
+            type !in listOf("http", "https", "socks5")) {
+            LogBus.log(LogSource.PROXY,
+                "پروکسی اول فعال است ولی تنظیماتش کامل نیست (نوع/هاست/پورت)")
+            return null
+        }
+        return ProxySettings(type, host, port,
+            (prefs.getString("proxy_user", "") ?: "").trim(),
+            prefs.getString("proxy_pass", "") ?: "")
+    }
+
+    /** Real-traffic test through the first-hop proxy itself. */
+    private suspend fun probeFirstHopProxy(proxy: ProxySettings): Boolean =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            try {
+                val socket: java.net.Socket = if (proxy.type == "https") {
+                    val factory = javax.net.ssl.SSLSocketFactory.getDefault()
+                        as javax.net.ssl.SSLSocketFactory
+                    factory.createSocket().also {
+                        it.connect(java.net.InetSocketAddress(proxy.host, proxy.port), 10_000)
+                        (it as javax.net.ssl.SSLSocket).startHandshake()
+                    }
+                } else {
+                    java.net.Socket().also {
+                        it.connect(java.net.InetSocketAddress(proxy.host, proxy.port), 10_000)
+                    }
+                }
+                socket.soTimeout = 10_000
+                val out = socket.getOutputStream()
+                val inp = socket.getInputStream()
+                val ok = if (proxy.type == "socks5") {
+                    // SOCKS5 greeting + CONNECT to 1.1.1.1:443.
+                    if (proxy.user.isNotBlank()) {
+                        out.write(byteArrayOf(5, 2, 0, 2)); out.flush()
+                        val r = ByteArray(2); inp.read(r)
+                        if (r[1].toInt() == 2) {
+                            val u = proxy.user.toByteArray()
+                            val pw = proxy.pass.toByteArray()
+                            out.write(byteArrayOf(1, u.size.toByte()) + u +
+                                byteArrayOf(pw.size.toByte()) + pw); out.flush()
+                            inp.read(ByteArray(2))
+                        }
+                    } else {
+                        out.write(byteArrayOf(5, 1, 0)); out.flush()
+                        inp.read(ByteArray(2))
+                    }
+                    out.write(byteArrayOf(5, 1, 0, 1, 1, 1, 1, 1, 1, -69)); out.flush()
+                    val r = ByteArray(10); val n = inp.read(r)
+                    n >= 2 && r[1].toInt() == 0
+                } else {
+                    val auth = if (proxy.user.isNotBlank()) {
+                        "Proxy-Authorization: Basic " + android.util.Base64.encodeToString(
+                            "${proxy.user}:${proxy.pass}".toByteArray(),
+                            android.util.Base64.NO_WRAP) + "\r\n"
+                    } else ""
+                    out.write(("CONNECT 1.1.1.1:443 HTTP/1.1\r\n" +
+                        "Host: 1.1.1.1:443\r\n$auth\r\n").toByteArray()); out.flush()
+                    val buf = ByteArray(256); val n = inp.read(buf)
+                    n > 0 && String(buf, 0, n).contains(" 200")
+                }
+                runCatching { socket.close() }
+                ok
+            } catch (e: Exception) {
+                LogBus.log(LogSource.PROXY, "تست پروکسی اول ناموفق: ${e.message}")
+                false
+            }
+        }
+
     private fun connect(outboundJson: String) {
         lastOutboundJson = outboundJson
         if (connectJob?.isActive == true || _state.value.isUp) return
         connectJob = scope.launch {
             try {
-                // Stage 1: Aether first, real-traffic gate. Protocol and
-                // scan mode come from Settings; with auto-fallback on, a
-                // protocol that fails the gate (e.g. MASQUE blocked on
-                // Irancell) automatically falls through to the next one.
-                setState(ConnectionState.StartingAether)
-                val prefs = getSharedPreferences("settings", MODE_PRIVATE)
-                // Auto is the default (like the first versions): one-time
-                // migration so existing installs also land on Auto.
-                if (!prefs.getBoolean("aether_auto_default_v1", false)) {
-                    prefs.edit().putString("aether_protocol", "auto")
-                        .putBoolean("aether_auto_default_v1", true).apply()
-                }
-                val chosen = prefs.getString("aether_protocol", "auto") ?: "auto"
-                val scan = prefs.getString("aether_scan", "balanced") ?: "balanced"
-                val fallback = prefs.getBoolean("aether_fallback", true)
-                val sni = validSni(prefs.getString("aether_sni", "") ?: "")
-                val transport = prefs.getString("aether_transport", "h3")?.takeIf { it in listOf("h2","h3","none") } ?: "h3"
-                val fragment = prefs.getBoolean("aether_fragment", true)
-                // (protocol, rescan) attempts. A WG-family tunnel can
-                // validate then go stale on the same endpoint; retrying
-                // the cached endpoint loops forever, so the second
-                // attempt forces a fresh thorough rescan for a
-                // different endpoint/port.
-                val protocols: List<Pair<String, Boolean>> = if (chosen == "auto") {
-                    // Auto: MASQUE H3 first (works on MCI+Irancell),
-                    // then Gool (outer MASQUE H3), then WG, Classic last.
-                    listOf("masque", "gool", "wg", "gool-classic").map { it to false }
-                } else buildList {
-                    add(chosen to false)
-                    if (chosen != "masque") add(chosen to true)
-                    if (fallback) {
-                        listOf("masque", "gool", "wg", "gool-classic")
-                            .filter { it != chosen }
-                            .forEach { add(it to false) }
-                    }
-                }
-                if (chosen == "auto") {
-                    LogBus.log(LogSource.SYSTEM,
-                        "حالت خودکار (Auto): اول MASQUE H3، بعد Gool، WireGuard و Gool Classic")
-                }
-                var aetherOk = false
-                for ((index, attempt) in protocols.withIndex()) {
-                    val (protocol, rescan) = attempt
-                    LogBus.log(
-                        LogSource.SYSTEM,
-                        "تلاش Aether با پروتکل ${protocolName(protocol)} و اسکن $scan و SNI=$sni و ترنسپورت ${if (transport=="none") "Nothing (پیش‌فرض Aether)" else transport.uppercase()}" + if (transport == "h2" && fragment) " + Fragment" else "" +
-                            if (protocols.size > 1) " (${index + 1}/${protocols.size})" else "",
-                    )
-                    // Pre-register missing identities directly (with
-                    // fragment) so Gool does not have to register its
-                    // WG identity through the MASQUE tunnel, where it
-                    // hangs; same for plain WG/Classic first run.
-                    if (protocol != "masque" && !identityExists(protocol)) {
-                        registerIdentities(protocol)
-                    }
-                    val logBaseline = LogBus.lines.value
-                    aether = startAether(
-                        protocol,
-                        if (rescan) "thorough" else scan,
-                        sni, transport, fragment,
-                        // Rescan must ignore any pinned endpoint too:
-                        // a saved dead WG peer otherwise wins forever.
-                        useFixedPeer = !rescan,
-                        quickReconnect = if (rescan) false else null,
-                    )
-                    // Gool registers a WireGuard identity through the
-                    // MASQUE tunnel; if that registration hangs (seen in
-                    // Omid's log: api.devices.cloudflare.com timeout after
-                    // MASQUE itself validated), bail out early and fall
-                    // back to plain MASQUE instead of waiting/killing a
-                    // validated tunnel.
-                    // Scan modes need very different time: ironclad /
-                    // thorough / stealth legitimately take minutes, so
-                    // a flat 90s gate killed WG/Gool scans that were
-                    // still working. Scale the gate by scan mode.
-                    val scanBase = when (scan) {
-                        "balanced" -> 120_000L
-                        "thorough" -> 180_000L
-                        "stealth" -> 240_000L
-                        "ironclad" -> 300_000L
-                        else -> AETHER_FALLBACK_TIMEOUT_MS
-                    }
-                    val timeout = when {
-                        protocols.size == 1 -> scanBase + 60_000L
-                        protocol == "gool" || protocol == "gool-classic" ->
-                            maxOf(scanBase, AETHER_GOOL_TIMEOUT_MS)
-                        else -> scanBase
-                    }
-                    // Registration retries internally (4 tries); only
-                    // bail when it is clearly exhausted, otherwise Gool
-                    // never gets a chance to finish registering.
-                    val goolRegistrationFailed = {
-                        (protocol == "gool" || protocol == "gool-classic") &&
-                            scanLines(logBaseline).count {
-                                it.source == LogSource.AETHER &&
-                                    "registration retry" in it.text
-                            } >= 3
-                    }
-                    if (awaitTraffic(
-                            XrayConfig.AETHER_SOCKS_PORT, timeout,
-                            earlyAbort = goolRegistrationFailed,
-                        ) { aether?.isAlive == true }
-                    ) {
-                        // Stability window: WG validated then went stale
-                        // ~11s later. Hold 12s and probe again before
-                        // handing the tunnel to Xray; a tunnel that
-                        // dies here retries with a fresh rescan instead
-                        // of looping on the dead endpoint.
-                        LogBus.log(
-                            LogSource.SYSTEM,
-                            "Aether/${protocolName(protocol)} تأیید شد؛ چک پایداری ۱۲ ثانیه‌ای…",
-                        )
-                        delay(12_000)
-                        val stableMs = if (aether?.isAlive == true) {
-                            SocksProbe.probe(XrayConfig.AETHER_SOCKS_PORT, timeoutMs = 8_000)
-                        } else {
-                            null
-                        }
-                        if (stableMs != null) {
-                            LogBus.log(
-                                LogSource.SYSTEM,
-                                "Aether با پروتکل ${protocolName(protocol)} وصل و پایدار شد (${stableMs}ms)",
-                            )
-                            saveBestEndpoint(protocol)
-                            lastProtocol = protocol
-                            aetherOk = true
-                            break
-                        }
-                        LogBus.log(
-                            LogSource.SYSTEM,
-                            "تونل ${protocolName(protocol)} بعد از تأیید قطع/stale شد؛ تلاش بعدی با اسکن تازه",
-                        )
-                    }
-                    LogBus.log(
-                        LogSource.SYSTEM,
-                        "پروتکل ${protocolName(protocol)} جواب نداد" +
-                            if (index < protocols.lastIndex) {
-                                "؛ تلاش با پروتکل بعدی…"
-                            } else {
-                                ""
-                            },
-                    )
-                    aether?.stop()
-                    aether = null
-                    delay(1_000)
-                }
-                if (!aetherOk) {
-                    fail("Aether", "Aether با هیچ پروتکلی وصل نشد یا تست ترافیک موفق نبود")
-                    return@launch
-                }
-                LogBus.log(LogSource.SYSTEM, "Aether آماده است؛ حالا Xray اجرا می‌شود")
-
-                // Stage 2: Xray via Aether (dialerProxy), real-traffic gate.
-                setState(ConnectionState.StartingXray)
-                startXray(outboundJson)
-                if (!awaitTraffic(XrayConfig.SOCKS_INBOUND_PORT, XRAY_TIMEOUT_MS) {
-                        xray?.isAlive == true && aether?.isAlive == true
-                    }) {
-                    fail("Xray", "Xray از داخل Aether به سرور وصل نشد")
-                    return@launch
-                }
-                LogBus.log(LogSource.SYSTEM, "Xray آماده است؛ حالا TUN فعال می‌شود")
-
-                // Stage 3: TUN last.
-                setState(ConnectionState.StartingTun)
-                if (!startTun()) {
-                    fail("TUN", "ساخت اینترفیس VPN ناموفق بود")
-                    return@launch
-                }
+                if (!runStages(outboundJson, tunHeld = false)) return@launch
                 connectedAtMs = System.currentTimeMillis()
                 _connectedAtMs.value = connectedAtMs
                 baseRx = uidRx(); baseTx = uidTx()
@@ -308,18 +257,338 @@ class WolfVpnService : VpnService() {
                 LogBus.log(LogSource.SYSTEM, "متصل شد 🐺 اینترنت بین‌الملل از تونل رد می‌شود")
                 startSupervisor()
             } catch (e: CancellationException) {
-                // User disconnect cancelled the connect job; disconnect()
-                // already tore everything down and set Idle. Don't turn a
-                // cancellation into an Error state via fail().
                 throw e
             } catch (e: Throwable) {
-                // UnsatisfiedLinkError (native lib load failure on old
-                // 32-bit devices) is an Error, not an Exception; catching
-                // only Exception let it crash the whole app at TUN stage.
                 LogBus.log(LogSource.SYSTEM, "connect failed: ${e.javaClass.name}: ${e.message}")
                 fail("اتصال", e.message ?: e.javaClass.simpleName)
             }
         }
+    }
+
+    /**
+     * First hop (proxy or Aether, traffic-tested) -> engine
+     * (Xray/Psiphon/Tor/Aether-only, traffic-tested) -> TUN last.
+     * With [tunHeld] the TUN/hev stay up (auto-recovery, no leak) and
+     * only the cores restart. Returns false after calling fail().
+     */
+    private suspend fun runStages(outboundJson: String, tunHeld: Boolean): Boolean {
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        if (!prefs.getBoolean("aether_auto_default_v1", false)) {
+            prefs.edit().putString("aether_protocol", "auto")
+                .putBoolean("aether_auto_default_v1", true).apply()
+        }
+        engine = prefs.getString("engine", "xray")
+            ?.takeIf { it in listOf("xray", "psiphon", "tor", "aether") } ?: "xray"
+        val proxy = readProxySettings(prefs)
+        firstHopProxy = proxy
+        LogBus.log(LogSource.SYSTEM,
+            "موتور: ${engine.uppercase()}" +
+                if (proxy != null) " — هاپ اول: پروکسی ${proxy.type.uppercase()} ${proxy.host}:${proxy.port}"
+                else " — هاپ اول: Aether")
+
+        // ---- Stage 1: first hop ----
+        var upstreamUrl: String? = null // for Psiphon/Tor
+        if (proxy != null && engine != "aether") {
+            setState(ConnectionState.StartingProxy)
+            var proxyOk = false
+            for (attempt in 0 until 3) {
+                if (probeFirstHopProxy(proxy)) { proxyOk = true; break }
+                LogBus.log(LogSource.PROXY, "پروکسی اول جواب نداد (${attempt + 1}/3)")
+                delay(2_000)
+            }
+            if (!proxyOk) {
+                if (!tunHeld) fail("Proxy", "پروکسی اول وصل نشد؛ تنظیمات پروکسی را چک کن")
+                return false
+            }
+            LogBus.log(LogSource.PROXY, "پروکسی اول وصل و تست ترافیک موفق بود")
+            upstreamUrl = proxy.url()
+        } else {
+            if (proxy != null) {
+                LogBus.log(LogSource.PROXY,
+                    "در حالت Aether-only پروکسی اول استفاده نمی‌شود (Aether پروکسی بالادستی ندارد)")
+            }
+            setState(ConnectionState.StartingAether)
+            if (!startAetherStage(prefs)) {
+                if (!tunHeld) fail("Aether", "Aether با هیچ پروتکلی وصل نشد یا تست ترافیک موفق نبود")
+                return false
+            }
+            upstreamUrl = "socks5://127.0.0.1:${XrayConfig.AETHER_SOCKS_PORT}"
+        }
+
+        // ---- Stage 2: engine ----
+        when (engine) {
+            "xray" -> {
+                if (outboundJson.isBlank()) {
+                    if (!tunHeld) fail("پروفایل", "کانفیگی انتخاب نشده")
+                    return false
+                }
+                setState(ConnectionState.StartingXray)
+                startXray(outboundJson, proxy?.xrayOutboundJson())
+                finalSocksPort = XrayConfig.SOCKS_INBOUND_PORT
+                if (!awaitTraffic(finalSocksPort, XRAY_TIMEOUT_MS) {
+                        xray?.isAlive == true &&
+                            (proxy != null || aether?.isAlive == true)
+                    }) {
+                    if (!tunHeld) fail("Xray", "Xray از داخل هاپ اول به سرور وصل نشد")
+                    return false
+                }
+            }
+            "psiphon" -> {
+                setState(ConnectionState.StartingPsiphon)
+                if (!startPsiphon(upstreamUrl)) {
+                    if (!tunHeld) fail("Psiphon", "سایفون از داخل هاپ اول وصل نشد")
+                    return false
+                }
+                finalSocksPort = psiphonSocksPort
+            }
+            "tor" -> {
+                setState(ConnectionState.StartingTor)
+                startTor(proxy)
+                finalSocksPort = TOR_SOCKS_PORT
+                if (!awaitTraffic(finalSocksPort, TOR_TIMEOUT_MS) {
+                        tor?.isAlive == true &&
+                            (proxy != null || aether?.isAlive == true)
+                    }) {
+                    if (!tunHeld) fail("Tor", "تور از داخل هاپ اول وصل نشد")
+                    return false
+                }
+            }
+            else -> { // aether-only
+                finalSocksPort = XrayConfig.AETHER_SOCKS_PORT
+            }
+        }
+        _finalSocksPort = finalSocksPort
+        LogBus.log(LogSource.SYSTEM,
+            "موتور ${engine.uppercase()} آماده است (SOCKS محلی $finalSocksPort)؛ حالا TUN فعال می‌شود")
+
+        // ---- Stage 3: TUN last ----
+        if (!tunHeld) {
+            setState(ConnectionState.StartingTun)
+            if (!startTun(finalSocksPort)) {
+                fail("TUN", "ساخت اینترفیس VPN ناموفق بود")
+                return false
+            }
+        }
+        return true
+    }
+
+    /** Aether first-hop stage with protocol fallback (unchanged logic). */
+    private suspend fun startAetherStage(
+        prefs: android.content.SharedPreferences,
+    ): Boolean {
+        val chosen = prefs.getString("aether_protocol", "auto") ?: "auto"
+        val scan = prefs.getString("aether_scan", "balanced") ?: "balanced"
+        val fallback = prefs.getBoolean("aether_fallback", true)
+        val sni = validSni(prefs.getString("aether_sni", "") ?: "")
+        val transport = prefs.getString("aether_transport", "h3")
+            ?.takeIf { it in listOf("h2", "h3", "none") } ?: "h3"
+        val fragment = prefs.getBoolean("aether_fragment", true)
+        val protocols: List<Pair<String, Boolean>> = if (chosen == "auto") {
+            listOf("masque", "gool", "wg", "gool-classic").map { it to false }
+        } else buildList {
+            add(chosen to false)
+            if (chosen != "masque") add(chosen to true)
+            if (fallback) {
+                listOf("masque", "gool", "wg", "gool-classic")
+                    .filter { it != chosen }
+                    .forEach { add(it to false) }
+            }
+        }
+        if (chosen == "auto") {
+            LogBus.log(LogSource.SYSTEM,
+                "حالت خودکار (Auto): اول MASQUE H3، بعد Gool، WireGuard و Gool Classic")
+        }
+        for ((index, attempt) in protocols.withIndex()) {
+            val (protocol, rescan) = attempt
+            LogBus.log(LogSource.SYSTEM,
+                "تلاش Aether با پروتکل ${protocolName(protocol)} و اسکن $scan و SNI=$sni و ترنسپورت ${if (transport == "none") "Nothing (پیش‌فرض Aether)" else transport.uppercase()}" +
+                    if (transport == "h2" && fragment) " + Fragment" else "" +
+                    if (protocols.size > 1) " (${index + 1}/${protocols.size})" else "")
+            if (protocol != "masque" && !identityExists(protocol)) {
+                registerIdentities(protocol)
+            }
+            val logBaseline = LogBus.lines.value
+            aether = startAether(
+                protocol, if (rescan) "thorough" else scan,
+                sni, transport, fragment,
+                useFixedPeer = !rescan,
+                quickReconnect = if (rescan) false else null,
+            )
+            val scanBase = when (scan) {
+                "balanced" -> 120_000L
+                "thorough" -> 180_000L
+                "stealth" -> 240_000L
+                "ironclad" -> 300_000L
+                else -> AETHER_FALLBACK_TIMEOUT_MS
+            }
+            val timeout = when {
+                protocols.size == 1 -> scanBase + 60_000L
+                protocol == "gool" || protocol == "gool-classic" ->
+                    maxOf(scanBase, AETHER_GOOL_TIMEOUT_MS)
+                else -> scanBase
+            }
+            val goolRegistrationFailed = {
+                (protocol == "gool" || protocol == "gool-classic") &&
+                    scanLines(logBaseline).count {
+                        it.source == LogSource.AETHER &&
+                            "registration retry" in it.text
+                    } >= 3
+            }
+            if (awaitTraffic(XrayConfig.AETHER_SOCKS_PORT, timeout,
+                    earlyAbort = goolRegistrationFailed,
+                ) { aether?.isAlive == true }
+            ) {
+                LogBus.log(LogSource.SYSTEM,
+                    "Aether/${protocolName(protocol)} تأیید شد؛ چک پایداری ۱۲ ثانیه‌ای…")
+                delay(12_000)
+                val stableMs = if (aether?.isAlive == true) {
+                    SocksProbe.probe(XrayConfig.AETHER_SOCKS_PORT, timeoutMs = 8_000)
+                } else null
+                if (stableMs != null) {
+                    LogBus.log(LogSource.SYSTEM,
+                        "Aether با پروتکل ${protocolName(protocol)} وصل و پایدار شد (${stableMs}ms)")
+                    saveBestEndpoint(protocol)
+                    lastProtocol = protocol
+                    return true
+                }
+                LogBus.log(LogSource.SYSTEM,
+                    "تونل ${protocolName(protocol)} بعد از تأیید قطع/stale شد؛ تلاش بعدی با اسکن تازه")
+            }
+            LogBus.log(LogSource.SYSTEM,
+                "پروتکل ${protocolName(protocol)} جواب نداد" +
+                    if (index < protocols.lastIndex) "؛ تلاش با پروتکل بعدی…" else "")
+            aether?.stop(); aether = null
+            delay(1_000)
+        }
+        return false
+    }
+
+    // ---- Psiphon engine (instead of Xray) ----
+
+    private suspend fun startPsiphon(upstreamUrl: String?): Boolean {
+        psiphonConnected = false
+        psiphonSocksPort = 0
+        val entries = runCatching {
+            assets.open("psiphon_server_entries.txt").bufferedReader().readText()
+        }.getOrDefault("")
+        if (entries.isBlank()) {
+            LogBus.log(LogSource.PSIPHON, "لیست سرور سایفون در این بیلد نیست")
+            return false
+        }
+        val dir = File(filesDir, "psiphon").apply { mkdirs() }
+        val config = org.json.JSONObject()
+            // Placeholder IDs documented by Psiphon for clients without
+            // their own channel (not credentials).
+            .put("PropagationChannelId", "FFFFFFFFFFFFFFFF")
+            .put("SponsorId", "1111111111111111")
+            .put("ClientVersion", "1")
+            .put("DataRootDirectory", dir.absolutePath)
+            .put("ServerEntrySignaturePublicKey",
+                "sHuUVTWaRyh5pZwy4UguSgkwmBe0EHtJJkoF5WrxmvA=")
+            .put("RemoteServerListSignaturePublicKey",
+                "MIICIDANBgkqhkiG9w0BAQEFAAOCAg0AMIICCAKCAgEAt7Ls+/39r+T6zNW7GiVpJfzq/xvL9SBH5rIFnk0RXYEYavax3WS6HOD35eTAqn8AniOwiH+DOkvgSKF2caqk/y1dfq47Pdymtwzp9ikpB1C5OfAysXzBiwVJlCdajBKvBZDerV1cMvRzCKvKwRmvDmHgphQQ7WfXIGbRbmmk6opMBh3roE42KcotLFtqp0RRwLtcBRNtCdsrVsjiI1Lqz/lH+T61sGjSjQ3CHMuZYSQJZo/KrvzgQXpkaCTdbObxHqb6/+i1qaVOfEsvjoiyzTxJADvSytVtcTjijhPEV6XskJVHE1Zgl+7rATr/pDQkw6DPCNBS1+Y6fy7GstZALQXwEDN/qhQI9kWkHijT8ns+i1vGg00Mk/6J75arLhqcodWsdeG/M/moWgqQAnlZAGVtJI1OgeF5fsPpXu4kctOfuZlGjVZXQNW34aOzm8r8S0eVZitPlbhcPiR4gT/aSMz/wd8lZlzZYsje/Jr8u/YtlwjjreZrGRmG8KMOzukV3lLmMppXFMvl4bxv6YFEmIuTsOhbLTwFgh7KYNjodLj/LsqRVfwz31PgWQFTEPICV7GCvgVlPRxnofqKSjgTWI4mxDhBpVcATvaoBl1L/6WLbFvBsoAUBItWwctO2xalKxF5szhGm8lccoc5MZr8kfE0uxMgsxz4er68iCID+rsCAQM=")
+            .put("RemoteServerListUrl",
+                "https://s3.amazonaws.com//psiphon/web/mjr4-p23r-puwl/server_list_compressed")
+            .put("LocalSocksProxyPort", PSIPHON_SOCKS_PORT)
+            .put("DisableLocalHTTPProxy", true)
+            .put("EstablishTunnelTimeoutSeconds", 300)
+            .put("ConnectionWorkerPoolSize", 12)
+            .put("EmitDiagnosticNotices", true)
+        if (!upstreamUrl.isNullOrBlank()) {
+            // Psiphon narrows itself to TCP protocols that can cross an
+            // upstream proxy when this is set.
+            config.put("UpstreamProxyUrl", upstreamUrl)
+            LogBus.log(LogSource.PSIPHON, "سایفون از داخل هاپ اول وصل می‌شود: $upstreamUrl")
+        }
+        val host = object : ca.psiphon.PsiphonTunnel.HostService {
+            override fun getContext(): android.content.Context = this@WolfVpnService
+            override fun getPsiphonConfig(): String = config.toString()
+            override fun onDiagnosticMessage(message: String) {
+                LogBus.log(LogSource.PSIPHON, message)
+            }
+            override fun onListeningSocksProxyPort(port: Int) {
+                psiphonSocksPort = port
+                LogBus.log(LogSource.PSIPHON, "SOCKS محلی سایفون روی پورت $port")
+            }
+            override fun onConnected() {
+                psiphonConnected = true
+                LogBus.log(LogSource.PSIPHON, "سایفون وصل شد")
+            }
+            override fun onUpstreamProxyError(message: String) {
+                LogBus.log(LogSource.PSIPHON, "خطای پروکسی بالادستی: $message")
+            }
+            override fun onExiting() {
+                psiphonConnected = false
+                LogBus.log(LogSource.PSIPHON, "سایفون در حال خروج است")
+            }
+        }
+        return try {
+            val tunnel = ca.psiphon.PsiphonTunnel.newPsiphonTunnel(host)
+            psiphon = tunnel
+            tunnel.startTunneling(entries)
+            val deadline = System.currentTimeMillis() + PSIPHON_TIMEOUT_MS
+            while (System.currentTimeMillis() < deadline) {
+                if (psiphonConnected && psiphonSocksPort > 0) {
+                    val ms = SocksProbe.probe(psiphonSocksPort, timeoutMs = 10_000)
+                    if (ms != null) {
+                        LogBus.log(LogSource.PSIPHON,
+                            "تست ترافیک واقعی از سایفون موفق (${ms}ms)")
+                        return true
+                    }
+                }
+                delay(2_000)
+            }
+            LogBus.log(LogSource.PSIPHON, "سایفون در مهلت مقرر وصل نشد")
+            false
+        } catch (e: Throwable) {
+            LogBus.log(LogSource.PSIPHON, "شروع سایفون ناموفق: ${e.message}")
+            false
+        }
+    }
+
+    // ---- Tor engine (instead of Xray) ----
+
+    private fun startTor(proxy: ProxySettings?) {
+        val dir = File(filesDir, "tor").apply { mkdirs() }
+        val torrc = File(dir, "torrc")
+        val upstream = when {
+            proxy == null ->
+                "Socks5Proxy 127.0.0.1:${XrayConfig.AETHER_SOCKS_PORT}\n"
+            proxy.type == "socks5" -> buildString {
+                append("Socks5Proxy ${proxy.host}:${proxy.port}\n")
+                if (proxy.user.isNotBlank()) {
+                    append("Socks5ProxyUsername ${proxy.user}\n")
+                    append("Socks5ProxyPassword ${proxy.pass}\n")
+                }
+            }
+            else -> buildString {
+                // Tor's HTTPSProxy speaks HTTP CONNECT; for an HTTPS
+                // (TLS-wrapped) proxy Tor cannot wrap TLS itself, so it
+                // is passed as-is and will fail visibly in the log.
+                append("HTTPSProxy ${proxy.host}:${proxy.port}\n")
+                if (proxy.user.isNotBlank()) {
+                    append("HTTPSProxyAuthenticator ${proxy.user}:${proxy.pass}\n")
+                }
+            }
+        }
+        torrc.writeText(
+            "SocksPort 127.0.0.1:$TOR_SOCKS_PORT\n" +
+                "DataDirectory ${dir.absolutePath}\n" +
+                "ClientOnly 1\n" +
+                "Log notice stdout\n" +
+                upstream
+        )
+        LogBus.log(LogSource.TOR, "شروع تور؛ هاپ اول: " +
+            (proxy?.let { "${it.type.uppercase()} ${it.host}:${it.port}" }
+                ?: "Aether SOCKS5"))
+        val bin = File(applicationInfo.nativeLibraryDir, "libtor.so")
+        tor = CoreProcess(
+            source = LogSource.TOR,
+            command = listOf(bin.absolutePath, "-f", torrc.absolutePath),
+            workDir = dir,
+            env = mapOf("HOME" to dir.absolutePath,
+                "TMPDIR" to cacheDir.absolutePath),
+        ).also { it.start(scope) }
     }
 
     /** Poll a real SOCKS5 traffic test until success, death, or deadline. */
@@ -327,6 +596,7 @@ class WolfVpnService : VpnService() {
         socksPort: Int,
         timeoutMs: Long,
         earlyAbort: () -> Boolean = { false },
+        probeTimeoutMs: Int = 8_000,
         alive: () -> Boolean,
     ): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
@@ -339,7 +609,7 @@ class WolfVpnService : VpnService() {
                 )
                 return false
             }
-            val ms = SocksProbe.probe(socksPort, timeoutMs = 8_000)
+            val ms = SocksProbe.probe(socksPort, timeoutMs = probeTimeoutMs)
             if (ms != null) {
                 LogBus.log(LogSource.SYSTEM, "تست ترافیک واقعی روی پورت $socksPort موفق (${ms}ms)")
                 return true
@@ -825,10 +1095,10 @@ class WolfVpnService : VpnService() {
         LogBus.log(LogSource.SYSTEM, "بهترین اندپوینت پیدا شد: $best (${protocolName(protocol)})")
     }
 
-    private fun startXray(outboundJson: String) {
+    private fun startXray(outboundJson: String, firstHopOutboundJson: String? = null) {
         val dir = File(filesDir, "xray").apply { mkdirs() }
         val configFile = File(dir, "config.json")
-        configFile.writeText(XrayConfig.build(outboundJson))
+        configFile.writeText(XrayConfig.build(outboundJson, firstHopOutboundJson))
         val bin = File(applicationInfo.nativeLibraryDir, "libxray.so")
         xray = CoreProcess(
             source = LogSource.XRAY,
@@ -842,9 +1112,9 @@ class WolfVpnService : VpnService() {
         ).also { it.start(scope) }
     }
 
-    private fun startTun(): Boolean {
+    private fun startTun(socksPort: Int = XrayConfig.SOCKS_INBOUND_PORT): Boolean {
         return try {
-            startTunInternal()
+            startTunInternal(socksPort)
         } catch (e: Throwable) {
             // Native load/JNI failures (UnsatisfiedLinkError etc.) must
             // surface as a TUN error in log/UI, never crash the app.
@@ -859,7 +1129,7 @@ class WolfVpnService : VpnService() {
         }
     }
 
-    private fun startTunInternal(): Boolean {
+    private fun startTunInternal(socksPort): Boolean {
         // Jumbo MTU can make establish() fail on old devices; use a
         // conservative MTU before Android 10.
         val mtu = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) 1500 else 8500
@@ -912,7 +1182,7 @@ class WolfVpnService : VpnService() {
               ipv6: '$TUN_IPV6'
               icmp: 'off'
             socks5:
-              port: ${XrayConfig.SOCKS_INBOUND_PORT}
+              port: $socksPort
               address: 127.0.0.1
               udp: 'udp'
             mapdns:
@@ -944,17 +1214,20 @@ class WolfVpnService : VpnService() {
             ) {
                 delay(5_000)
                 if (_state.value !is ConnectionState.Connected) continue
-                val aetherAlive = aether?.isAlive == true
-                val xrayAlive = xray?.isAlive == true
+                val firstHopAlive = firstHopProxy != null || aether?.isAlive == true
+                val engineAlive = when (engine) {
+                    "xray" -> xray?.isAlive == true
+                    "tor" -> tor?.isAlive == true
+                    "psiphon" -> psiphonConnected
+                    else -> aether?.isAlive == true
+                }
                 var reason: String? = null
-                if (!aetherAlive || !xrayAlive) {
-                    reason = "هسته ${if (!aetherAlive) "Aether" else "Xray"} قطع شد"
+                if (!firstHopAlive || !engineAlive) {
+                    reason = "هسته ${if (!firstHopAlive) "Aether" else engine.uppercase()} قطع شد"
                 } else {
                     // Aether reconnects internally (WG stale/reconnect);
                     // a few failed probes are transient, not kill switch.
-                    val ms = SocksProbe.probe(
-                        XrayConfig.SOCKS_INBOUND_PORT, timeoutMs = 8_000,
-                    )
+                    val ms = SocksProbe.probe(finalSocksPort, timeoutMs = 8_000)
                     if (ms == null) {
                         probeFailures++
                         LogBus.log(
@@ -991,47 +1264,33 @@ class WolfVpnService : VpnService() {
      * until the tunnel is back — never a direct-internet leak.
      */
     private suspend fun recoverTunnel(reason: String): Boolean {
-        val outbound = lastOutboundJson ?: return false
-        LogBus.log(
-            LogSource.SYSTEM,
+        LogBus.log(LogSource.SYSTEM,
             "بازیابی خودکار: $reason — TUN نگه داشته شد (بدون نشت مستقیم)، " +
-                "Aether با اسکن تازه دوباره وصل می‌شود…",
-        )
+                "هاپ اول و موتور ${engine.uppercase()} دوباره وصل می‌شوند…")
         setState(ConnectionState.Recovering(reason))
-        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
-        val sni = validSni(prefs.getString("aether_sni", "") ?: "")
-        val transport = prefs.getString("aether_transport", "h3")
-            ?.takeIf { it in listOf("h2", "h3", "none") } ?: "h3"
-        val fragment = prefs.getBoolean("aether_fragment", true)
-        xray?.stop(); xray = null
-        aether?.stop(); aether = null
+        stopEngines()
         delay(1_000)
-        if (lastProtocol != "masque" && !identityExists(lastProtocol)) {
-            registerIdentities(lastProtocol)
+        // Aether recovery uses a fresh thorough rescan: clear pinned
+        // endpoints so a dead cached gateway cannot win again.
+        if (firstHopProxy == null) {
+            getSharedPreferences("settings", MODE_PRIVATE).edit()
+                .putBoolean("aether_find_best", true).apply()
         }
-        aether = startAether(
-            lastProtocol, "thorough", sni, transport, fragment,
-            useFixedPeer = false, quickReconnect = false,
-        )
-        if (!awaitTraffic(XrayConfig.AETHER_SOCKS_PORT, 180_000) {
-                aether?.isAlive == true
-            }
-        ) {
-            LogBus.log(LogSource.SYSTEM, "بازیابی: Aether دوباره وصل نشد")
+        if (!runStages(lastOutboundJson ?: "", tunHeld = true)) {
+            LogBus.log(LogSource.SYSTEM, "بازیابی موفق نشد")
             return false
         }
-        startXray(outbound)
-        if (!awaitTraffic(XrayConfig.SOCKS_INBOUND_PORT, XRAY_TIMEOUT_MS) {
-                xray?.isAlive == true && aether?.isAlive == true
-            }
-        ) {
-            LogBus.log(LogSource.SYSTEM, "بازیابی: Xray از داخل Aether وصل نشد")
-            return false
-        }
-        saveBestEndpoint(lastProtocol)
         setState(ConnectionState.Connected)
         startNotificationUpdater()
         return true
+    }
+
+    private fun stopEngines() {
+        xray?.stop(); xray = null
+        tor?.stop(); tor = null
+        runCatching { psiphon?.stop() }; psiphon = null
+        psiphonConnected = false
+        aether?.stop(); aether = null
     }
 
     private fun enterKillSwitch(reason: String) {
@@ -1073,8 +1332,7 @@ class WolfVpnService : VpnService() {
         tproxy = null
         runCatching { tunFd?.close() }
         tunFd = null
-        xray?.stop(); xray = null
-        aether?.stop(); aether = null
+        stopEngines()
     }
 
     // ---------------- notification / state ----------------
@@ -1231,6 +1489,13 @@ class WolfVpnService : VpnService() {
         private const val XRAY_TIMEOUT_MS = 90_000L
         private const val SCAN_SOCKS_PORT = 1821
         private const val SCAN_TIMEOUT_MS = 300_000L
+        private const val TOR_SOCKS_PORT = 9050
+        private const val TOR_TIMEOUT_MS = 300_000L
+        private const val PSIPHON_SOCKS_PORT = 10809
+        private const val PSIPHON_TIMEOUT_MS = 300_000L
+
+        @Volatile
+        private var _finalSocksPort: Int = XrayConfig.SOCKS_INBOUND_PORT
 
         private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
         val state: StateFlow<ConnectionState> = _state.asStateFlow()
@@ -1240,8 +1505,8 @@ class WolfVpnService : VpnService() {
         private val _endpointScan = MutableStateFlow(EndpointScanState())
         val endpointScan: StateFlow<EndpointScanState> = _endpointScan.asStateFlow()
 
-        /** Real in-tunnel ping: timed HTTP request through Xray's SOCKS inbound. */
+        /** Real in-tunnel ping through the active engine's SOCKS port. */
         suspend fun pingThroughTunnel(): Long? =
-            SocksProbe.probe(XrayConfig.SOCKS_INBOUND_PORT, timeoutMs = 10_000)
+            SocksProbe.probe(_finalSocksPort, timeoutMs = 10_000)
     }
 }

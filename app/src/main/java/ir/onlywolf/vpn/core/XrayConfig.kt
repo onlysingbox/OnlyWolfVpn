@@ -12,7 +12,12 @@ object XrayConfig {
     const val SOCKS_INBOUND_PORT = 10808
     const val AETHER_SOCKS_PORT = 1819
 
-    fun build(profileOutboundJson: String): String {
+    /**
+     * [firstHopOutboundJson] is the outbound the profile dials through:
+     * Aether SOCKS5 by default, or the user's first-hop HTTP/HTTPS/SOCKS5
+     * proxy. Tag is forced to "aether" so dialerProxy stays the same.
+     */
+    fun build(profileOutboundJson: String, firstHopOutboundJson: String? = null): String {
         val proxy = JSONObject(profileOutboundJson)
         proxy.put("tag", "proxy")
         val stream = proxy.optJSONObject("streamSettings") ?: JSONObject()
@@ -21,12 +26,16 @@ object XrayConfig {
         stream.put("sockopt", sockopt)
         proxy.put("streamSettings", stream)
 
-        val aether = JSONObject()
-            .put("tag", "aether")
-            .put("protocol", "socks")
-            .put("settings", JSONObject().put("servers", JSONArray().put(
-                JSONObject().put("address", "127.0.0.1").put("port", AETHER_SOCKS_PORT)
-            )))
+        val aether = if (firstHopOutboundJson != null) {
+            JSONObject(firstHopOutboundJson).put("tag", "aether")
+        } else {
+            JSONObject()
+                .put("tag", "aether")
+                .put("protocol", "socks")
+                .put("settings", JSONObject().put("servers", JSONArray().put(
+                    JSONObject().put("address", "127.0.0.1").put("port", AETHER_SOCKS_PORT)
+                )))
+        }
 
         val block = JSONObject()
             .put("tag", "block")
