@@ -344,7 +344,7 @@ val diagnoseKotlin by tasks.registering(Exec::class) {
             "java", "-cp", diagFiles.joinToString(":") { it.absolutePath },
             "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
             "-classpath", (cp + androidJar).joinToString(":") { it.absolutePath },
-            "-d", "/tmp/diag-out", "-jvm-target", "17", "-no-stdlib", "-no-reflect",
+            "-d", "/tmp/diag-out", "-jvm-target", "17", "-no-stdlib", "-no-reflect", "-language-version", "1.9", "-api-version", "1.9",
         )
         if (composePlugin != null) args += listOf("-Xplugin=${composePlugin.absolutePath}")
         args += sources.map { it.absolutePath }
