@@ -142,21 +142,12 @@ fun OutputScreen(
                     ChoiceChip(palette, "Tor", engine == "tor") { onEngineChange("tor") }
                 }
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ChoiceChip(palette, "Aether", engine == "aether") { onEngineChange("aether") }
-                    ChoiceChip(palette, "Proxy", engine == "proxy") { onEngineChange("proxy") }
-                }
-                Spacer(Modifier.height(8.dp))
                 Text(
                     when (engine) {
                         "psiphon" -> if (fa) "سایفون جای Xray؛ کانفیگ لازم نیست."
                             else "Psiphon instead of Xray; no config needed."
                         "tor" -> if (fa) "تور جای Xray؛ کانفیگ لازم نیست، کندتر است."
                             else "Tor instead of Xray; no config needed, slower."
-                        "aether" -> if (fa) "فقط Aether؛ بدون Xray."
-                            else "Aether only; no Xray."
-                        "proxy" -> if (fa) "فقط پروکسی اول؛ در تب ورودی تنظیمش کن."
-                            else "First-hop proxy only; configure it in Input."
                         else -> if (fa) "Xray از داخل هاپ اول به سرورت وصل می‌شود."
                             else "Xray connects to your server through the first hop."
                     },

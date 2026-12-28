@@ -138,9 +138,28 @@ private fun WolfApp() {
     var aetherSni by remember { mutableStateOf(prefs.getString("aether_sni", "") ?: "") }
     var aetherTransport by remember { mutableStateOf(prefs.getString("aether_transport", "h3") ?: "h3") }
     var aetherFragment by remember { mutableStateOf(prefs.getBoolean("aether_fragment", true)) }
-    var engine by remember { mutableStateOf(prefs.getString("engine", "xray") ?: "xray") }
+    var engine by remember {
+        // Output is only Xray/Psiphon/Tor; migrate old aether/proxy engines.
+        val saved = prefs.getString("engine", "xray") ?: "xray"
+        mutableStateOf(if (saved in listOf("xray", "psiphon", "tor")) saved else "xray")
+    }
     var proxyEnabled by remember { mutableStateOf(prefs.getBoolean("proxy_enabled", false)) }
     var proxyType by remember { mutableStateOf(prefs.getString("proxy_type", "socks5") ?: "socks5") }
+    // Left oval = active input: aether / http / socks. Values live in Input tab.
+    var inputMode by remember {
+        val saved = prefs.getString("input_mode", null)
+        mutableStateOf(saved?.takeIf { it in listOf("aether", "http", "socks") }
+            ?: if (!proxyEnabled) "aether" else if (proxyType == "socks5") "socks" else "http")
+    }
+    fun applyInputMode(mode: String) {
+        inputMode = mode
+        proxyEnabled = mode != "aether"
+        if (mode == "http" && proxyType == "socks5") proxyType = "http"
+        if (mode == "socks") proxyType = "socks5"
+        prefs.edit().putString("input_mode", mode)
+            .putBoolean("proxy_enabled", proxyEnabled)
+            .putString("proxy_type", proxyType).apply()
+    }
     var proxyHost by remember { mutableStateOf(prefs.getString("proxy_host", "") ?: "") }
     var proxyPort by remember { mutableStateOf(prefs.getString("proxy_port", "") ?: "") }
     var proxyUser by remember { mutableStateOf(prefs.getString("proxy_user", "") ?: "") }
@@ -238,12 +257,8 @@ private fun WolfApp() {
                                     engine = it
                                     prefs.edit().putString("engine", it).apply()
                                 },
-                                aetherProtocol = aetherProtocol,
-                                onAetherProtocolChange = {
-                                    aetherProtocol = it
-                                    prefs.edit().putString("aether_protocol", it).apply()
-                                },
-                                proxyEnabled = proxyEnabled,
+                                inputMode = inputMode,
+                                onInputModeChange = { applyInputMode(it) },
                                 onOpenSettings = { tab = 1 },
                                 onConnectClick = {
                                     when {
@@ -351,13 +366,15 @@ private fun WolfApp() {
                                 },
                                 proxyEnabled = proxyEnabled,
                                 onProxyEnabledChange = {
-                                    proxyEnabled = it
-                                    prefs.edit().putBoolean("proxy_enabled", it).apply()
+                                    applyInputMode(
+                                        if (!it) "aether"
+                                        else if (proxyType == "socks5") "socks" else "http")
                                 },
                                 proxyType = proxyType,
                                 onProxyTypeChange = {
                                     proxyType = it
                                     prefs.edit().putString("proxy_type", it).apply()
+                                    applyInputMode(if (it == "socks5") "socks" else "http")
                                 },
                                 proxyHost = proxyHost,
                                 onProxyHostChange = {

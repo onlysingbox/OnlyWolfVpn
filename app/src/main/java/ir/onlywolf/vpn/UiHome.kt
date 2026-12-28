@@ -163,9 +163,8 @@ fun HomeScreen(
     selectedId: String?,
     engine: String,
     onEngineChange: (String) -> Unit,
-    aetherProtocol: String,
-    onAetherProtocolChange: (String) -> Unit,
-    proxyEnabled: Boolean,
+    inputMode: String,
+    onInputModeChange: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onConnectClick: () -> Unit,
     onAddClick: () -> Unit,
@@ -262,10 +261,10 @@ fun HomeScreen(
 
         Spacer(Modifier.height(18.dp))
 
-        // Like Omid's screenshot: vertical oval selectors beside the
-        // connect circle. Left = Aether protocol, right = engine
-        // (Xray / Psiphon / Tor / Aether). Forced LTR so left/right
-        // stay put in Persian mode too.
+        // Vertical oval selectors beside the connect circle.
+        // Left = active input (Aether / HTTP / SOCKS; values in Input tab,
+        // Aether protocol settings also there). Right = output engine
+        // (Xray / Psiphon / Tor only). Forced LTR.
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -275,14 +274,13 @@ fun HomeScreen(
                 OvalSelector(
                     palette = palette,
                     options = listOf(
-                        OvalOption("auto", "⚡", "Auto"),
-                        OvalOption("masque", "◎", "MASQUE"),
-                        OvalOption("wg", "⬢", "WG"),
-                        OvalOption("gool", "⇥", "Gool"),
+                        OvalOption("aether", "⬢", "Aether"),
+                        OvalOption("http", "⇄", "HTTP"),
+                        OvalOption("socks", "⇥", "SOCKS"),
                     ),
-                    selected = aetherProtocol,
+                    selected = inputMode,
                     enabled = !state.isBusy && !state.isUp,
-                    onSelect = onAetherProtocolChange,
+                    onSelect = onInputModeChange,
                 )
                 ConnectButton(state = state, fa = fa, onClick = onConnectClick)
                 OvalSelector(
@@ -291,8 +289,6 @@ fun HomeScreen(
                         OvalOption("xray", "✕", "Xray"),
                         OvalOption("psiphon", "Ψ", "Psiphon"),
                         OvalOption("tor", "🧅", "Tor"),
-                        OvalOption("aether", "⬢", "Aether"),
-                        OvalOption("proxy", "⇄", "Proxy"),
                     ),
                     selected = engine,
                     enabled = !state.isBusy && !state.isUp,
@@ -364,7 +360,7 @@ fun HomeScreen(
         val firstDone = engineActive || state is ConnectionState.StartingTun || state.isUp
         val engineDone = state is ConnectionState.StartingTun || state.isUp
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            StageStatus(strings, if (proxyEnabled && engine != "aether") "Proxy" else "Aether",
+            StageStatus(strings, when (inputMode) { "http" -> "HTTP"; "socks" -> "SOCKS"; else -> "Aether" },
                 state is ConnectionState.StartingAether ||
                     state is ConnectionState.StartingProxy, firstDone)
             StageStatus(strings, engine.replaceFirstChar { it.uppercase() },

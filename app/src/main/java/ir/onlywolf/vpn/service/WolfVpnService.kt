@@ -327,8 +327,14 @@ class WolfVpnService : VpnService() {
                 .putBoolean("aether_auto_default_v1", true).apply()
         }
         engine = prefs.getString("engine", "xray")
-            ?.takeIf { it in listOf("xray", "psiphon", "tor", "aether", "proxy") } ?: "xray"
+            ?.takeIf { it in listOf("xray", "psiphon", "tor") } ?: "xray"
+        val inputMode = prefs.getString("input_mode", null)
         val proxy = readProxySettings(prefs)
+        if ((inputMode == "http" || inputMode == "socks") && proxy == null) {
+            if (!tunHeld) fail("Proxy",
+                "ورودی ${inputMode.uppercase()} انتخاب شده ولی مقادیرش در تب ورودی کامل نیست")
+            return false
+        }
         firstHopProxy = proxy
         LogBus.log(LogSource.SYSTEM,
             "موتور: ${engine.uppercase()}" +
@@ -337,12 +343,7 @@ class WolfVpnService : VpnService() {
 
         // ---- Stage 1: first hop ----
         var upstreamUrl: String? = null // for Psiphon/Tor
-        if (engine == "proxy" && proxy == null) {
-            if (!tunHeld) fail("Proxy",
-                "حالت پروکسی انتخاب شده ولی پروکسی اول در تنظیمات فعال/کامل نیست")
-            return false
-        }
-        if (proxy != null && engine != "aether") {
+        if (proxy != null) {
             setState(ConnectionState.StartingProxy)
             var proxyOk = false
             for (attempt in 0 until 3) {
@@ -357,10 +358,6 @@ class WolfVpnService : VpnService() {
             LogBus.log(LogSource.PROXY, "پروکسی اول وصل و تست ترافیک موفق بود")
             upstreamUrl = proxy.url()
         } else {
-            if (proxy != null) {
-                LogBus.log(LogSource.PROXY,
-                    "در حالت Aether-only پروکسی اول استفاده نمی‌شود (Aether پروکسی بالادستی ندارد)")
-            }
             setState(ConnectionState.StartingAether)
             if (!startAetherStage(prefs)) {
                 if (!tunHeld) fail("Aether", "Aether با هیچ پروتکلی وصل نشد یا تست ترافیک موفق نبود")
