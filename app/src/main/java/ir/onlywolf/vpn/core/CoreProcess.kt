@@ -32,7 +32,13 @@ class CoreProcess(
         LogBus.log(source, "started: ${command.joinToString(" ")}")
         scope.launch(Dispatchers.IO) {
             runCatching {
-                p.inputStream.bufferedReader().forEachLine { LogBus.log(source, it) }
+                p.inputStream.bufferedReader().forEachLine { line ->
+                    LogBus.log(source, line)
+                    // Surface Tor bootstrap progress clearly.
+                    Regex("Bootstrapped (\\d+)%").find(line)?.let {
+                        LogBus.log(source, "⏳ پیشرفت اتصال تور: ${it.groupValues[1]}%")
+                    }
+                }
             }
             val code = runCatching { p.waitFor() }.getOrNull()
             LogBus.log(source, "process exited (code=$code)")

@@ -330,3 +330,38 @@ configurations.all {
         force("org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.3.0")
     }
 }
+
+// Lyrebird pluggable transports (obfs4/meek_lite/snowflake) for Tor
+// bridges, built from pinned source for both ABIs (CI workflow cannot
+// be pushed by Muse, so this runs as a Gradle task like the cores).
+val buildLyrebird by tasks.registering(Exec::class) {
+    val outs = listOf("arm64-v8a", "armeabi-v7a").map {
+        layout.projectDirectory.file("src/main/jniLibs/$it/liblyrebird.so").asFile
+    }
+    outputs.files(outs)
+    onlyIf { outs.any { !it.exists() || it.length() == 0L } }
+    workingDir = rootProject.projectDir
+    commandLine(
+        "bash", "-c", """
+        set -euxo pipefail
+        work="${'$'}(mktemp -d)"
+        git clone --depth 1 --branch lyrebird-0.8.1 \
+          https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird.git \
+          "${'$'}work/lyrebird"
+        cd "${'$'}work/lyrebird"
+        export CGO_ENABLED=0 GOTOOLCHAIN=auto GOOS=android
+        GOARCH=arm64 go build -o "${'$'}work/liblyrebird-arm64.so" \
+          -trimpath -ldflags "-s -w" ./cmd/lyrebird
+        GOARCH=arm GOARM=7 go build -o "${'$'}work/liblyrebird-armv7.so" \
+          -trimpath -ldflags "-s -w" ./cmd/lyrebird
+        mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a
+        cd - > /dev/null
+        install -m 755 "${'$'}work/liblyrebird-arm64.so" \
+          app/src/main/jniLibs/arm64-v8a/liblyrebird.so
+        install -m 755 "${'$'}work/liblyrebird-armv7.so" \
+          app/src/main/jniLibs/armeabi-v7a/liblyrebird.so
+        file app/src/main/jniLibs/*/liblyrebird.so
+        """.trimIndent()
+    )
+}
+tasks.named("preBuild") { dependsOn(buildLyrebird) }

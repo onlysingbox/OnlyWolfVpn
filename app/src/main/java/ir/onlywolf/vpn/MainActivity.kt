@@ -170,6 +170,7 @@ private fun WolfApp() {
     var proxySocksVersion by remember { mutableStateOf(prefs.getString("proxy_socks_version", "5") ?: "5") }
     var psiphonRegion by remember { mutableStateOf(prefs.getString("psiphon_region", "") ?: "") }
     var torRegion by remember { mutableStateOf(prefs.getString("tor_region", "") ?: "") }
+    var torBridge by remember { mutableStateOf(prefs.getString("tor_bridge", "none") ?: "none") }
     val psiphonRegions = remember {
         (prefs.getString("psiphon_regions", "") ?: "").split(",").filter { it.isNotBlank() }
     }
@@ -306,6 +307,11 @@ private fun WolfApp() {
                                     prefs.edit().putString("psiphon_region", it).apply()
                                 },
                                 torRegion = torRegion,
+                                torBridge = torBridge,
+                                onTorBridgeChange = {
+                                    torBridge = it
+                                    prefs.edit().putString("tor_bridge", it).apply()
+                                },
                                 onTorRegionChange = {
                                     torRegion = it
                                     prefs.edit().putString("tor_region", it).apply()

@@ -656,13 +656,54 @@ class WolfVpnService : VpnService() {
             .getString("tor_region", "") ?: ""
         val exitNodes = if (torRegion.isNotBlank()) {
             LogBus.log(LogSource.TOR, "کشور خروجی تور: $torRegion")
-            "ExitNodes {$torRegion}\nStrictNodes 1\n"
+            "ExitNodes {$torRegion}\nStrictNodes 0\n"
         } else {
             LogBus.log(LogSource.TOR, "کشور خروجی تور: خودکار (سریع‌ترین مسیر)")
             ""
         }
+        // Bridges: through Aether, Tor guards should be reachable
+        // without bridges, but WARP exit + guard filtering can stall
+        // bootstrap; built-in PT bridges are the fallback Omid asked
+        // for. PT binary is lyrebird (obfs4/meek_lite/snowflake),
+        // built in CI as liblyrebird.so. The PT must also go through
+        // the first hop, hence the socks5 proxy in the plugin line.
+        val torBridge = getSharedPreferences("settings", MODE_PRIVATE)
+            .getString("tor_bridge", "none") ?: "none"
+        val bridgeLines = when (torBridge) {
+            "obfs4" -> listOf(
+                "obfs4 192.95.36.142:443 CDF2E852BF539B82BD10E27E9115A31734E378C2 cert=qUVQ0srL1JI/vO6V6m/24anYXiJD3QP2HgzUKQtQ7GRqqUvs7P+tG43RtAqdhLOALP7DJQ iat-mode=1",
+                "obfs4 51.222.13.177:80 5EDAC3B810E12B01F6FD8050D2FD3E277B289A08 cert=2uplIpLQ0q9+0qMFrK5pkaYRDOe460LL9WHBvatgkuRr/SL31wBOEupaMMJ6koRE6Ld0ew iat-mode=0",
+                "obfs4 209.148.46.65:443 74FAD13168806246602538555B5521A0383A1875 cert=ssH+9rP8dG2NLDN2XuFw63hIO/9MNNinLmxQDpVa+7kTOa9/m+tGWT1SmSYpQ9uTBGa6Hw iat-mode=0",
+                "obfs4 45.145.95.6:27015 C5B7CD6946FF10C5B3E89691A7D3F2C122D2117C cert=TD7PbUO0/0k6xYHMPW3vJxICfkMZNdkRrb63Zhl5j9dW3iRGiCx0A7mPhe5T2EDzQ35+Zw iat-mode=0",
+            )
+            "snowflake" -> listOf(
+                "snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn77.com,www.phpmyadmin.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478,stun:stun.dus.net:3478,stun:stun.epygi.com:3478 utls-imitate=hellorandomizedalpn",
+                "snowflake 192.0.2.4:80 8838024498816A039FCBBAB14E6F40A0843051FA fingerprint=8838024498816A039FCBBAB14E6F40A0843051FA url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn77.com,www.phpmyadmin.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478,stun:stun.dus.net:3478,stun:stun.epygi.com:3478 utls-imitate=hellorandomizedalpn",
+            )
+            "meek" -> listOf(
+                "meek_lite 192.0.2.20:80 97700DFE9F483596DDA6264C4D7DF7641E1E39CE url=https://meek.azureedge.net/ front=ajax.aspnetcdn.com",
+            )
+            else -> emptyList()
+        }
+        val ptBin = File(applicationInfo.nativeLibraryDir, "liblyrebird.so")
+        val bridges = if (bridgeLines.isNotEmpty() && ptBin.exists()) {
+            LogBus.log(LogSource.TOR, "پل تور: $torBridge")
+            buildString {
+                append("UseBridges 1\n")
+                append("ClientTransportPlugin obfs4,meek_lite,snowflake socks5 127.0.0.1:")
+                append(if (proxy != null && proxy.type == "socks5") proxy.port
+                       else XrayConfig.AETHER_SOCKS_PORT)
+                append(" exec ${ptBin.absolutePath}\n")
+                bridgeLines.forEach { append("Bridge $it\n") }
+            }
+        } else {
+            if (bridgeLines.isNotEmpty())
+                LogBus.log(LogSource.TOR, "هشدار: liblyrebird.so نیست؛ بدون پل")
+            else LogBus.log(LogSource.TOR, "پل تور: ندارد (مستقیم از هاپ اول)")
+            ""
+        }
         torrc.writeText(
-            exitNodes +
+            bridges + exitNodes +
             "SocksPort 127.0.0.1:$TOR_SOCKS_PORT\n" +
                 "DataDirectory ${dir.absolutePath}\n" +
                 "ClientOnly 1\n" +
@@ -1596,7 +1637,7 @@ class WolfVpnService : VpnService() {
         private const val SCAN_SOCKS_PORT = 1821
         private const val SCAN_TIMEOUT_MS = 300_000L
         private const val TOR_SOCKS_PORT = 9050
-        private const val TOR_TIMEOUT_MS = 300_000L
+        private const val TOR_TIMEOUT_MS = 600_000L
         private const val PSIPHON_SOCKS_PORT = 10809
         private const val PSIPHON_TIMEOUT_MS = 300_000L
 

@@ -117,6 +117,8 @@ fun OutputScreen(
     onPsiphonRegionChange: (String) -> Unit,
     torRegion: String,
     onTorRegionChange: (String) -> Unit,
+    torBridge: String,
+    onTorBridgeChange: (String) -> Unit,
     onAddClick: () -> Unit,
     onSelect: (String) -> Unit,
     onDelete: (String) -> Unit,
@@ -213,6 +215,30 @@ fun OutputScreen(
                     },
                     selected = torRegion,
                     onSelect = onTorRegionChange,
+                )
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    if (fa) "پل تور (Bridge)" else "Tor bridge",
+                    color = palette.text, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (fa) "با اتر معمولاً پل لازم نیست؛ اگر تور وصل نشد obfs4 یا snowflake را امتحان کن."
+                    else "Through Aether bridges are usually unneeded; if Tor fails try obfs4 or snowflake.",
+                    color = palette.subText, fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                CountryDropdown(
+                    palette = palette,
+                    options = listOf(
+                        "none" to if (fa) "بدون پل" else "No bridge",
+                        "obfs4" to "obfs4",
+                        "snowflake" to "Snowflake",
+                        "meek" to "Meek (Azure)",
+                    ),
+                    selected = torBridge,
+                    onSelect = onTorBridgeChange,
                 )
             }
         }
