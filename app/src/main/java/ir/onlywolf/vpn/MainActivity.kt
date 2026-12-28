@@ -6,7 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
+import android.graphics.BitmapFactory
 import android.os.Build
+import android.util.Base64
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -69,7 +71,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -513,10 +515,7 @@ private fun HomeScreen(
     ) {
         // Header: logo top-left, title center.
         Box(modifier = Modifier.fillMaxWidth().height(64.dp)) {
-            Image(
-                painter = painterResource(R.drawable.logo),
-                contentDescription = "OnlyWolfVPN",
-                contentScale = ContentScale.Crop,
+            LogoImage(
                 modifier = Modifier
                     .align(AbsoluteAlignment.TopLeft)
                     .size(60.dp)
@@ -794,6 +793,30 @@ private fun StageStatus(strings: Strings, label: String, active: Boolean, done: 
     }
 }
 
+// Logo is committed as base64 text in assets (snapshot pushes are UTF-8
+// only) and decoded at runtime; no generated resources involved.
+@Composable
+private fun LogoImage(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val bitmap = remember {
+        runCatching {
+            val b64 = context.assets.open("logo.webp.b64").bufferedReader().readText()
+            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        }.getOrNull()
+    }
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = "OnlyWolfVPN",
+            contentScale = ContentScale.Crop,
+            modifier = modifier,
+        )
+    } else {
+        Box(modifier = modifier.background(Brush.linearGradient(listOf(Cyan, Blue))))
+    }
+}
+
 @Composable
 private fun SettingsScreen(
     palette: Palette,
@@ -827,10 +850,7 @@ private fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Image(
-                painter = painterResource(R.drawable.logo),
-                contentDescription = "OnlyWolfVPN",
-                contentScale = ContentScale.Crop,
+            LogoImage(
                 modifier = Modifier
                     .size(52.dp)
                     .clip(RoundedCornerShape(12.dp))

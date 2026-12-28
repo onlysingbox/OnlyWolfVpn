@@ -4,44 +4,6 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-// The logo is committed as base64 text (snapshot pushes are UTF-8 only) and
-// decoded here into a generated res directory: launcher icons + in-app
-// drawable. Registered through the AGP variant API so resource merging,
-// R generation and Kotlin compilation all depend on it correctly.
-abstract class DecodeLogoTask : org.gradle.api.DefaultTask() {
-    @get:org.gradle.api.tasks.InputFile
-    abstract val b64File: org.gradle.api.file.RegularFileProperty
-
-    @get:org.gradle.api.tasks.OutputDirectory
-    abstract val outputDir: org.gradle.api.file.DirectoryProperty
-
-    @org.gradle.api.tasks.TaskAction
-    fun decode() {
-        val bytes = java.util.Base64.getDecoder().decode(
-            b64File.get().asFile.readText().filterNot { it.isWhitespace() }
-        )
-        listOf(
-            "mipmap-xxxhdpi/ic_launcher.webp",
-            "mipmap-xxxhdpi/ic_launcher_round.webp",
-            "drawable-nodpi/logo.webp",
-        ).forEach { rel ->
-            val target = outputDir.get().file(rel).asFile
-            target.parentFile.mkdirs()
-            target.writeBytes(bytes)
-        }
-    }
-}
-
-val decodeLogo = tasks.register<DecodeLogoTask>("decodeLogo") {
-    b64File.set(layout.projectDirectory.file("src/main/assets/logo.webp.b64"))
-}
-
-androidComponents {
-    onVariants { variant ->
-        variant.sources.res?.addGeneratedSourceDirectory(decodeLogo) { it.outputDir }
-    }
-}
-
 android {
     namespace = "ir.onlywolf.vpn"
     compileSdk = 35

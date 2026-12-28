@@ -11,7 +11,8 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import ir.onlywolf.vpn.MainActivity
-import ir.onlywolf.vpn.R
+import android.graphics.drawable.Icon
+import android.util.Base64
 import ir.onlywolf.vpn.core.ConnectionState
 import ir.onlywolf.vpn.core.CoreProcess
 import ir.onlywolf.vpn.core.LogBus
@@ -389,13 +390,21 @@ class WolfVpnService : VpnService() {
         // in the status bar; the large icon shows the full-color logo in the
         // notification shade.
         val logoBitmap = runCatching {
-            BitmapFactory.decodeResource(resources, R.drawable.logo)
+            val b64 = assets.open("logo.webp.b64").bufferedReader().readText()
+            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         }.getOrNull()
         val notification: Notification = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("OnlyWolfVPN 🐺")
             .setContentText(text)
-            .setSmallIcon(R.drawable.logo)
-            .apply { logoBitmap?.let { setLargeIcon(it) } }
+            .apply {
+                if (logoBitmap != null) {
+                    setSmallIcon(Icon.createWithBitmap(logoBitmap))
+                    setLargeIcon(logoBitmap)
+                } else {
+                    setSmallIcon(android.R.drawable.stat_sys_warning)
+                }
+            }
             .setContentIntent(openIntent)
             .setOngoing(true)
             .build()
