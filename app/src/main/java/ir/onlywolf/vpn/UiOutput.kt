@@ -175,19 +175,15 @@ fun OutputScreen(
                     "FR" to "France", "CA" to "Canada", "CH" to "Switzerland",
                     "SE" to "Sweden", "SG" to "Singapore", "JP" to "Japan",
                 )
-                countries.chunked(3).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        row.forEach { (code, name) ->
-                            ChoiceChip(
-                                palette,
-                                (if (code.isNotBlank() && code in psiphonRegions) "✓ " else "") +
-                                    if (code.isBlank()) name else "$code $name",
-                                psiphonRegion == code,
-                            ) { onPsiphonRegionChange(code) }
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                }
+                CountryDropdown(
+                    palette = palette,
+                    options = countries.map { (code, name) ->
+                        code to ((if (code.isNotBlank() && code in psiphonRegions) "✓ " else "") +
+                            if (code.isBlank()) name else "$code $name")
+                    },
+                    selected = psiphonRegion,
+                    onSelect = onPsiphonRegionChange,
+                )
             }
         }
         SettingsCard(palette) {
@@ -210,18 +206,14 @@ fun OutputScreen(
                     "fr" to "France", "ca" to "Canada", "ch" to "Switzerland",
                     "se" to "Sweden", "sg" to "Singapore", "jp" to "Japan",
                 )
-                torCountries.chunked(3).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        row.forEach { (code, name) ->
-                            ChoiceChip(
-                                palette,
-                                if (code.isBlank()) name else "${code.uppercase()} $name",
-                                torRegion == code,
-                            ) { onTorRegionChange(code) }
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                }
+                CountryDropdown(
+                    palette = palette,
+                    options = torCountries.map { (code, name) ->
+                        code to if (code.isBlank()) name else "${code.uppercase()} $name"
+                    },
+                    selected = torRegion,
+                    onSelect = onTorRegionChange,
+                )
             }
         }
         SettingsCard(palette) {
@@ -290,3 +282,73 @@ fun OutputScreen(
     }
 }
 
+// Collapsed country selector: tap the header (with arrow) to expand the
+// list below; selecting a country collapses it again.
+@Composable
+fun CountryDropdown(
+    palette: Palette,
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selectedLabel = options.firstOrNull { it.first == selected }?.second
+        ?: options.firstOrNull()?.second ?: ""
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.chipBg)
+                .border(1.dp, Cyan.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                selectedLabel, color = palette.text, fontSize = 15.sp,
+                fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
+            )
+            Text(
+                if (expanded) "▲" else "▼",
+                color = Cyan, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+            )
+        }
+        if (expanded) {
+            Spacer(Modifier.height(6.dp))
+            Column(
+                modifier = Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.chipBg)
+                    .padding(vertical = 4.dp),
+            ) {
+                options.forEach { (code, label) ->
+                    val isSelected = code == selected
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .background(
+                                if (isSelected) palette.cardSelected else Color.Transparent
+                            )
+                            .clickable {
+                                onSelect(code)
+                                expanded = false
+                            }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (isSelected) "✓" else "○",
+                            color = if (isSelected) Cyan else palette.subText,
+                            fontSize = 15.sp,
+                            modifier = Modifier.padding(end = 10.dp),
+                        )
+                        Text(
+                            label, color = palette.text, fontSize = 15.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold
+                                else FontWeight.Normal,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
