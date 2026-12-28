@@ -134,8 +134,6 @@ android {
     }
     kotlinOptions {
         jvmTarget = "17"
-        languageVersion = "1.9"
-        apiVersion = "1.9"
     }
     buildFeatures {
         compose = true
@@ -344,7 +342,7 @@ val diagnoseKotlin by tasks.registering(Exec::class) {
             "java", "-cp", diagFiles.joinToString(":") { it.absolutePath },
             "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
             "-classpath", (cp + androidJar).joinToString(":") { it.absolutePath },
-            "-d", "/tmp/diag-out", "-jvm-target", "17", "-no-stdlib", "-no-reflect", "-language-version", "1.9", "-api-version", "1.9",
+            "-d", "/tmp/diag-out", "-jvm-target", "17", "-no-stdlib", "-no-reflect", "-Xskip-metadata-version-check",
         )
         if (composePlugin != null) args += listOf("-Xplugin=${composePlugin.absolutePath}")
         args += sources.map { it.absolutePath }
@@ -359,3 +357,11 @@ val diagnoseKotlin by tasks.registering(Exec::class) {
     }
 }
 tasks.matching { it.name == "compileReleaseKotlin" }.configureEach { dependsOn(diagnoseKotlin) }
+
+configurations.all {
+    resolutionStrategy {
+        force("org.jetbrains.kotlin:kotlin-stdlib:2.1.21")
+        force("org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.1.21")
+        force("org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.1.21")
+    }
+}
