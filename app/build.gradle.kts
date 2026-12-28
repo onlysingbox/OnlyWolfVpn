@@ -324,9 +324,9 @@ tasks.named("preBuild") { dependsOn(fetchPsiphonEntries) }
 
 // Diagnose: run kotlinc directly so compiler errors surface as annotations.
 val diagnoseCp by configurations.creating
-dependencies { diagnoseCp("org.jetbrains.kotlin:kotlin-compiler-embeddable:2.1.21")
-    diagnoseCp("org.jetbrains.kotlin:kotlin-compose-compiler-plugin-embeddable:2.1.21")
-    diagnoseCp("org.jetbrains.kotlin:kotlin-stdlib:2.1.21") }
+dependencies { diagnoseCp("org.jetbrains.kotlin:kotlin-compiler-embeddable:2.3.0")
+    diagnoseCp("org.jetbrains.kotlin:kotlin-compose-compiler-plugin-embeddable:2.3.0")
+    diagnoseCp("org.jetbrains.kotlin:kotlin-stdlib:2.3.0") }
 val diagnoseKotlin by tasks.registering(Exec::class) {
     val out = ByteArrayOutputStream()
     standardOutput = out
@@ -360,8 +360,8 @@ tasks.matching { it.name == "compileReleaseKotlin" }.configureEach { dependsOn(d
 
 configurations.all {
     resolutionStrategy {
-        force("org.jetbrains.kotlin:kotlin-stdlib:2.1.21")
-        force("org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.1.21")
-        force("org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.1.21")
+        force("org.jetbrains.kotlin:kotlin-stdlib:2.3.0")
+        force("org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.3.0")
+        force("org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.3.0")
     }
 }
