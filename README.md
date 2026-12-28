@@ -60,5 +60,5 @@ Android VpnService (TUN)
 
 > نسخه‌های Release با کلید ثابت امضا می‌شوند تا آپدیت روی نسخه قبلی نصب شود.
 
-<!-- build trigger 2026-12-28 signing secrets re-pasted -->
-<!-- ci retrigger 1798442132 -->
+
+<!-- stable signing verification build -->
