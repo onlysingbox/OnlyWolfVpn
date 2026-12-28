@@ -5,39 +5,42 @@ plugins {
 }
 
 // The logo is committed as base64 text (snapshot pushes are UTF-8 only) and
-// decoded here into the standard res folders: launcher icons + in-app
-// drawable. The decoded .webp files are gitignored and never committed.
-val decodeLogo = tasks.register("decodeLogo") {
-    val b64File = layout.projectDirectory.file("src/main/assets/logo.webp.b64")
-    val relPaths = listOf(
-        "mipmap-xxxhdpi/ic_launcher.webp",
-        "mipmap-xxxhdpi/ic_launcher_round.webp",
-        "drawable-nodpi/logo.webp",
-    )
-    val outFiles = relPaths.map { layout.projectDirectory.file("src/main/res/$it") }
-    inputs.file(b64File)
-    outputs.files(outFiles)
-    doLast {
+// decoded here into a generated res directory: launcher icons + in-app
+// drawable. Registered through the AGP variant API so resource merging,
+// R generation and Kotlin compilation all depend on it correctly.
+abstract class DecodeLogoTask : org.gradle.api.DefaultTask() {
+    @get:org.gradle.api.tasks.InputFile
+    abstract val b64File: org.gradle.api.file.RegularFileProperty
+
+    @get:org.gradle.api.tasks.OutputDirectory
+    abstract val outputDir: org.gradle.api.file.DirectoryProperty
+
+    @org.gradle.api.tasks.TaskAction
+    fun decode() {
         val bytes = java.util.Base64.getDecoder().decode(
-            b64File.asFile.readText().filterNot { it.isWhitespace() }
+            b64File.get().asFile.readText().filterNot { it.isWhitespace() }
         )
-        outFiles.forEach { out ->
-            val target = out.asFile
+        listOf(
+            "mipmap-xxxhdpi/ic_launcher.webp",
+            "mipmap-xxxhdpi/ic_launcher_round.webp",
+            "drawable-nodpi/logo.webp",
+        ).forEach { rel ->
+            val target = outputDir.get().file(rel).asFile
             target.parentFile.mkdirs()
             target.writeBytes(bytes)
         }
     }
 }
 
-// Make sure the logo resources exist before any resource merge/process task.
-// (matching/configureEach is lazy: AGP creates these tasks after evaluation,
-// so tasks.named("preBuild") here would fail configuration.)
-tasks.matching {
-    it.name.contains("Resources") || it.name == "preBuild" ||
-        it.name.startsWith("compile") || it.name.contains("RFile") ||
-        it.name.startsWith("package") || it.name.startsWith("merge") ||
-        it.name.startsWith("process")
-}.configureEach { dependsOn(decodeLogo) }
+val decodeLogo = tasks.register<DecodeLogoTask>("decodeLogo") {
+    b64File.set(layout.projectDirectory.file("src/main/assets/logo.webp.b64"))
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.res?.addGeneratedSourceDirectory(decodeLogo) { it.outputDir }
+    }
+}
 
 android {
     namespace = "ir.onlywolf.vpn"

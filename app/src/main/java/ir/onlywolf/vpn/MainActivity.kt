@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -160,6 +162,10 @@ private data class Strings(
     val light: String,
     val language: String,
     val versions: String,
+    val aetherProtocol: String,
+    val scanMode: String,
+    val autoFallback: String,
+    val fallbackHint: String,
     val appVersion: String,
     val aetherVersion: String,
     val xrayVersion: String,
@@ -192,6 +198,10 @@ private val FaStrings = Strings(
     light = "روشن",
     language = "زبان",
     versions = "نسخه‌ها",
+    aetherProtocol = "پروتکل Aether",
+    scanMode = "حالت اسکن Aether",
+    autoFallback = "تلاش خودکار پروتکل‌های دیگر",
+    fallbackHint = "اگه پروتکل انتخابی وصل نشد (مثلاً MASQUE روی ایرانسل)، خودکار WireGuard و Gool رو هم امتحان می‌کنه",
     appVersion = "نسخه برنامه",
     aetherVersion = "نسخه Aether",
     xrayVersion = "نسخه Xray",
@@ -224,6 +234,10 @@ private val EnStrings = Strings(
     light = "Light",
     language = "Language",
     versions = "Versions",
+    aetherProtocol = "Aether protocol",
+    scanMode = "Aether scan mode",
+    autoFallback = "Auto-try other protocols",
+    fallbackHint = "If the chosen protocol fails (e.g. MASQUE on Irancell), automatically try WireGuard and Gool too",
     appVersion = "App version",
     aetherVersion = "Aether version",
     xrayVersion = "Xray version",
@@ -263,6 +277,9 @@ private fun WolfApp() {
     }
     var dark by remember { mutableStateOf(prefs.getBoolean("dark", true)) }
     var fa by remember { mutableStateOf(prefs.getString("lang", "fa") != "en") }
+    var aetherProtocol by remember { mutableStateOf(prefs.getString("aether_protocol", "masque") ?: "masque") }
+    var aetherScan by remember { mutableStateOf(prefs.getString("aether_scan", "turbo") ?: "turbo") }
+    var aetherFallback by remember { mutableStateOf(prefs.getBoolean("aether_fallback", true)) }
     val palette = if (dark) DarkPalette else LightPalette
     val strings = if (fa) FaStrings else EnStrings
 
@@ -364,6 +381,21 @@ private fun WolfApp() {
                                 onFaChange = {
                                     fa = it
                                     prefs.edit().putString("lang", if (it) "fa" else "en").apply()
+                                },
+                                aetherProtocol = aetherProtocol,
+                                onProtocolChange = {
+                                    aetherProtocol = it
+                                    prefs.edit().putString("aether_protocol", it).apply()
+                                },
+                                aetherScan = aetherScan,
+                                onScanChange = {
+                                    aetherScan = it
+                                    prefs.edit().putString("aether_scan", it).apply()
+                                },
+                                aetherFallback = aetherFallback,
+                                onFallbackChange = {
+                                    aetherFallback = it
+                                    prefs.edit().putBoolean("aether_fallback", it).apply()
                                 },
                             )
                         }
@@ -770,6 +802,12 @@ private fun SettingsScreen(
     fa: Boolean,
     onDarkChange: (Boolean) -> Unit,
     onFaChange: (Boolean) -> Unit,
+    aetherProtocol: String,
+    onProtocolChange: (String) -> Unit,
+    aetherScan: String,
+    onScanChange: (String) -> Unit,
+    aetherFallback: Boolean,
+    onFallbackChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val appVersion = remember {
@@ -785,7 +823,7 @@ private fun SettingsScreen(
     }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -839,6 +877,51 @@ private fun SettingsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChoiceChip(palette, "فارسی", fa) { onFaChange(true) }
                     ChoiceChip(palette, "English", !fa) { onFaChange(false) }
+                }
+            }
+        }
+
+        SettingsCard(palette) {
+            Column {
+                Text(strings.aetherProtocol, color = palette.text, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip(palette, "MASQUE", aetherProtocol == "masque") { onProtocolChange("masque") }
+                    ChoiceChip(palette, "WireGuard", aetherProtocol == "wg") { onProtocolChange("wg") }
+                    ChoiceChip(palette, "Gool", aetherProtocol == "gool") { onProtocolChange("gool") }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        strings.autoFallback,
+                        color = palette.text,
+                        fontSize = 15.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(checked = aetherFallback, onCheckedChange = onFallbackChange)
+                }
+                Text(strings.fallbackHint, color = palette.subText, fontSize = 12.sp)
+            }
+        }
+
+        SettingsCard(palette) {
+            Column {
+                Text(strings.scanMode, color = palette.text, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip(palette, "turbo", aetherScan == "turbo") { onScanChange("turbo") }
+                    ChoiceChip(palette, "balanced", aetherScan == "balanced") { onScanChange("balanced") }
+                    ChoiceChip(palette, "thorough", aetherScan == "thorough") { onScanChange("thorough") }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip(palette, "stealth", aetherScan == "stealth") { onScanChange("stealth") }
+                    ChoiceChip(palette, "ironclad", aetherScan == "ironclad") { onScanChange("ironclad") }
                 }
             }
         }

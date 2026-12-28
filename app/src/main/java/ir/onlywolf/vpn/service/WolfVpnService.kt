@@ -86,13 +86,59 @@ class WolfVpnService : VpnService() {
         if (connectJob?.isActive == true || _state.value.isUp) return
         connectJob = scope.launch {
             try {
-                // Stage 1: Aether first, real-traffic gate.
+                // Stage 1: Aether first, real-traffic gate. Protocol and
+                // scan mode come from Settings; with auto-fallback on, a
+                // protocol that fails the gate (e.g. MASQUE blocked on
+                // Irancell) automatically falls through to the next one.
                 setState(ConnectionState.StartingAether)
-                startAether()
-                if (!awaitTraffic(XrayConfig.AETHER_SOCKS_PORT, AETHER_TIMEOUT_MS) {
-                        aether?.isAlive == true
-                    }) {
-                    fail("Aether", "Aether وصل نشد یا تست ترافیک موفق نبود")
+                val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+                val chosen = prefs.getString("aether_protocol", "masque") ?: "masque"
+                val scan = prefs.getString("aether_scan", "turbo") ?: "turbo"
+                val fallback = prefs.getBoolean("aether_fallback", true)
+                val protocols = if (fallback) {
+                    listOf(chosen) + listOf("masque", "wg", "gool").filter { it != chosen }
+                } else {
+                    listOf(chosen)
+                }
+                var aetherOk = false
+                for ((index, protocol) in protocols.withIndex()) {
+                    LogBus.log(
+                        LogSource.SYSTEM,
+                        "تلاش Aether با پروتکل ${protocolName(protocol)} و اسکن $scan" +
+                            if (protocols.size > 1) " (${index + 1}/${protocols.size})" else "",
+                    )
+                    startAether(protocol, scan)
+                    val timeout = if (protocols.size > 1) {
+                        AETHER_FALLBACK_TIMEOUT_MS
+                    } else {
+                        AETHER_TIMEOUT_MS
+                    }
+                    if (awaitTraffic(XrayConfig.AETHER_SOCKS_PORT, timeout) {
+                            aether?.isAlive == true
+                        }
+                    ) {
+                        LogBus.log(
+                            LogSource.SYSTEM,
+                            "Aether با پروتکل ${protocolName(protocol)} وصل شد",
+                        )
+                        aetherOk = true
+                        break
+                    }
+                    LogBus.log(
+                        LogSource.SYSTEM,
+                        "پروتکل ${protocolName(protocol)} جواب نداد" +
+                            if (index < protocols.lastIndex) {
+                                "؛ تلاش با پروتکل بعدی…"
+                            } else {
+                                ""
+                            },
+                    )
+                    aether?.stop()
+                    aether = null
+                    delay(1_000)
+                }
+                if (!aetherOk) {
+                    fail("Aether", "Aether با هیچ پروتکلی وصل نشد یا تست ترافیک موفق نبود")
                     return@launch
                 }
                 LogBus.log(LogSource.SYSTEM, "Aether آماده است؛ حالا Xray اجرا می‌شود")
@@ -147,14 +193,30 @@ class WolfVpnService : VpnService() {
         return false
     }
 
-    private fun startAether() {
+    private fun protocolName(protocol: String): String = when (protocol) {
+        "wg" -> "WireGuard"
+        "gool" -> "Gool"
+        else -> "MASQUE"
+    }
+
+    private fun startAether(protocol: String, scan: String) {
         val dir = File(filesDir, "aether").apply { mkdirs() }
         val bin = File(applicationInfo.nativeLibraryDir, "libaether.so")
+        val protocolFlag = when (protocol) {
+            "wg" -> "--wg"
+            "gool" -> "--gool"
+            else -> "--masque"
+        }
+        val scanFlag = if (scan in listOf("turbo", "balanced", "thorough", "stealth", "ironclad")) {
+            scan
+        } else {
+            "turbo"
+        }
         aether = CoreProcess(
             source = LogSource.AETHER,
             command = listOf(
                 bin.absolutePath,
-                "--masque", "--turbo", "-4",
+                protocolFlag, "--scan", scanFlag, "-4",
                 "--bind", "127.0.0.1:${XrayConfig.AETHER_SOCKS_PORT}",
             ),
             workDir = dir,
@@ -355,6 +417,7 @@ class WolfVpnService : VpnService() {
         private const val TUN_IPV6 = "fc00::1"
         private const val MAPDNS_IPV4 = "198.18.0.2"
         private const val AETHER_TIMEOUT_MS = 180_000L
+        private const val AETHER_FALLBACK_TIMEOUT_MS = 90_000L
         private const val XRAY_TIMEOUT_MS = 90_000L
 
         private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
