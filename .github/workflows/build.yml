@@ -32,7 +32,6 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # gradle-wrapper.jar is binary and not committed; bootstrap Gradle here.
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -52,8 +51,6 @@ jobs:
           set -euxo pipefail
           mkdir -p app/src/main/jniLibs/arm64-v8a
           work="$(mktemp -d)"
-
-          # --- Aether (pinned release, sha256 verified) ---
           aether_base="https://github.com/CluvexStudio/Aether/releases/download/${AETHER_VERSION}"
           curl -fsSL -o "$work/aether.tar.gz" "$aether_base/aether-android-arm64.tar.gz"
           curl -fsSL -o "$work/aether.tar.gz.sha256" "$aether_base/aether-android-arm64.tar.gz.sha256"
@@ -64,14 +61,11 @@ jobs:
           aether_bin="$(find "$work" -maxdepth 2 -type f -name aether | head -n1)"
           test -n "$aether_bin"
           install -m 755 "$aether_bin" app/src/main/jniLibs/arm64-v8a/libaether.so
-
-          # --- Xray-core (pinned release) ---
           xray_base="https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}"
           curl -fsSL -o "$work/xray.zip" "$xray_base/Xray-android-arm64-v8a.zip"
           mkdir -p "$work/xray" && unzip -o "$work/xray.zip" -d "$work/xray"
           test -f "$work/xray/xray"
           install -m 755 "$work/xray/xray" app/src/main/jniLibs/arm64-v8a/libxray.so
-
           file app/src/main/jniLibs/arm64-v8a/libaether.so app/src/main/jniLibs/arm64-v8a/libxray.so
 
       - name: Build hev-socks5-tunnel (tun2socks) with NDK
@@ -98,3 +92,51 @@ jobs:
         run: |
           set -euxo pipefail
           gradle :app:testReleaseUnitTest --stacktrace
+                - name: Decode release keystore (stable signing for in-place upgrades)
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.p12"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+            echo "Release keystore decoded; APK will be stable-signed."
+          else
+            echo "No KEYSTORE_BASE64 secret; falling back to debug signing."
+          fi
+
+      - name: Build release APK
+        shell: bash
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 0.1.${{ github.run_number }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euxo pipefail
+          export VERSION_CODE=$((VERSION_CODE + 100))
+          gradle :app:assembleRelease --stacktrace
+          apk="$(find app/build/outputs/apk/release -name '*.apk' | head -n1)"
+          test -n "$apk"
+          cp "$apk" "OnlyWolfVpn-v0.1.${{ github.run_number }}.apk"
+          ls -la ./*.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OnlyWolfVpn-apk
+          path: OnlyWolfVpn-v0.1.${{ github.run_number }}.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.${{ github.run_number }}
+          name: OnlyWolfVpn v0.1.${{ github.run_number }}
+          body: |
+            بیلد خودکار از کامیت ${{ github.sha }}
+            - فقط arm64-v8a، اندروید ۸ به بالا
+            - زنجیره: VpnService -> tun2socks -> Xray -> Aether -> سرور شما
+            - امضای ثابت release؛ ارتقا روی نسخه قبلی نصب می‌شود (بدون حذف)
+          files: OnlyWolfVpn-v0.1.${{ github.run_number }}.apk
