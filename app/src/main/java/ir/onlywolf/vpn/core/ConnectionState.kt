@@ -19,6 +19,10 @@ sealed interface ConnectionState {
     data object Connected : ConnectionState {
         override val labelFa = "متصل"
     }
+    /** Tunnel dropped; auto-reconnecting while TUN is held (no leak). */
+    data class Recovering(val reason: String) : ConnectionState {
+        override val labelFa = "در حال بازیابی اتصال…"
+    }
     /** A core died while connected: TUN stays up, traffic is blackholed. */
     data class KillSwitch(val reason: String) : ConnectionState {
         override val labelFa = "Kill switch فعال — ترافیک بلاک شده"
@@ -30,5 +34,5 @@ sealed interface ConnectionState {
     val isBusy: Boolean
         get() = this is StartingAether || this is StartingXray || this is StartingTun
     val isUp: Boolean
-        get() = this is Connected || this is KillSwitch
+        get() = this is Connected || this is KillSwitch || this is Recovering
 }

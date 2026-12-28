@@ -330,6 +330,8 @@ private fun stateLabel(state: ConnectionState, fa: Boolean): String = when (stat
     ConnectionState.StartingXray -> if (fa) "در حال اتصال Xray…" else "Connecting Xray…"
     ConnectionState.StartingTun -> if (fa) "در حال فعال‌کردن TUN…" else "Activating TUN…"
     ConnectionState.Connected -> if (fa) "متصل" else "Connected"
+    is ConnectionState.Recovering ->
+        if (fa) "در حال بازیابی اتصال…" else "Reconnecting…"
     is ConnectionState.KillSwitch ->
         if (fa) "Kill switch فعال — ترافیک بلاک شده" else "Kill switch active — traffic blocked"
     is ConnectionState.Error ->
@@ -824,7 +826,7 @@ private fun HomeScreen(
             color = when {
                 state is ConnectionState.Connected -> Green
                 state is ConnectionState.KillSwitch || state is ConnectionState.Error -> Red
-                state.isBusy -> Orange
+                state.isBusy || state is ConnectionState.Recovering -> Orange
                 else -> palette.subText
             },
             fontSize = 13.sp,
@@ -1018,13 +1020,13 @@ private fun ConnectButton(state: ConnectionState, fa: Boolean, onClick: () -> Un
     val colors = when {
         state is ConnectionState.Connected -> listOf(Teal, Green)
         state is ConnectionState.KillSwitch -> listOf(Red, Orange)
-        state.isBusy -> listOf(Orange, Color(0xFFD97706))
+        state.isBusy || state is ConnectionState.Recovering -> listOf(Orange, Color(0xFFD97706))
         else -> listOf(Cyan, Blue, DeepBlue)
     }
     val mainText = when {
         state is ConnectionState.Connected -> "DISCONNECT"
         state.isBusy -> "…"
-        state is ConnectionState.KillSwitch -> "DISCONNECT"
+        state is ConnectionState.KillSwitch || state is ConnectionState.Recovering -> "DISCONNECT"
         else -> "CONNECT"
     }
     Box(

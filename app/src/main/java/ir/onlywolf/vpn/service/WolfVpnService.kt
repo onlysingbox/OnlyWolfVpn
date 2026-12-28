@@ -62,6 +62,8 @@ class WolfVpnService : VpnService() {
     private var scanProcess: CoreProcess? = null
 
     private var aether: CoreProcess? = null
+    private var lastOutboundJson: String? = null
+    private var lastProtocol: String = "masque"
     private var xray: CoreProcess? = null
     private var tunFd: ParcelFileDescriptor? = null
     private var tproxy: TProxyService? = null
@@ -122,6 +124,7 @@ class WolfVpnService : VpnService() {
     // ---------------- connection sequence ----------------
 
     private fun connect(outboundJson: String) {
+        lastOutboundJson = outboundJson
         if (connectJob?.isActive == true || _state.value.isUp) return
         connectJob = scope.launch {
             try {
@@ -232,6 +235,7 @@ class WolfVpnService : VpnService() {
                                 "Aether با پروتکل ${protocolName(protocol)} وصل و پایدار شد (${stableMs}ms)",
                             )
                             saveBestEndpoint(protocol)
+                            lastProtocol = protocol
                             aetherOk = true
                             break
                         }
@@ -832,29 +836,100 @@ class WolfVpnService : VpnService() {
         supervisorJob?.cancel()
         supervisorJob = scope.launch {
             var probeFailures = 0
-            while (isActive && _state.value is ConnectionState.Connected) {
-                delay(3_000)
+            var recoveries = 0
+            while (isActive && _state.value.isUp &&
+                _state.value !is ConnectionState.KillSwitch
+            ) {
+                delay(5_000)
+                if (_state.value !is ConnectionState.Connected) continue
                 val aetherAlive = aether?.isAlive == true
                 val xrayAlive = xray?.isAlive == true
+                var reason: String? = null
                 if (!aetherAlive || !xrayAlive) {
-                    val which = if (!aetherAlive) "Aether" else "Xray"
-                    enterKillSwitch("هسته $which قطع شد")
-                    break
+                    reason = "هسته ${if (!aetherAlive) "Aether" else "Xray"} قطع شد"
+                } else {
+                    // Aether reconnects internally (WG stale/reconnect);
+                    // a few failed probes are transient, not kill switch.
+                    val ms = SocksProbe.probe(
+                        XrayConfig.SOCKS_INBOUND_PORT, timeoutMs = 8_000,
+                    )
+                    if (ms == null) {
+                        probeFailures++
+                        LogBus.log(
+                            LogSource.SYSTEM,
+                            "پروب سلامت تونل ناموفق ($probeFailures/6)؛ " +
+                                "منتظر اتصال مجدد داخلی Aether…",
+                        )
+                        if (probeFailures >= 6) {
+                            reason = "ترافیک تونل قطع شد (۶ پروب ناموفق)"
+                        }
+                    } else {
+                        probeFailures = 0
+                        recoveries = 0
+                    }
                 }
-                // Periodic real-traffic health probe through the tunnel.
-                val ms = SocksProbe.probe(XrayConfig.SOCKS_INBOUND_PORT, timeoutMs = 8_000)
-                if (ms == null) {
-                    probeFailures++
-                    LogBus.log(LogSource.SYSTEM, "پروب سلامت تونل ناموفق ($probeFailures/3)")
-                    if (probeFailures >= 3) {
-                        enterKillSwitch("ترافیک تونل قطع شد")
+                if (reason != null) {
+                    probeFailures = 0
+                    recoveries++
+                    if (recoveries > 3 || !recoverTunnel(reason)) {
+                        enterKillSwitch(
+                            "$reason؛ بازیابی خودکار بعد از $recoveries تلاش موفق نشد",
+                        )
                         break
                     }
-                } else {
-                    probeFailures = 0
+                    LogBus.log(LogSource.SYSTEM, "بازیابی خودکار موفق شد؛ اتصال ادامه دارد")
                 }
             }
         }
+    }
+
+    /**
+     * Restart Aether (fresh thorough rescan, new endpoint) + Xray while
+     * the TUN/hev stay up: packets keep entering the TUN and are dropped
+     * until the tunnel is back — never a direct-internet leak.
+     */
+    private suspend fun recoverTunnel(reason: String): Boolean {
+        val outbound = lastOutboundJson ?: return false
+        LogBus.log(
+            LogSource.SYSTEM,
+            "بازیابی خودکار: $reason — TUN نگه داشته شد (بدون نشت مستقیم)، " +
+                "Aether با اسکن تازه دوباره وصل می‌شود…",
+        )
+        setState(ConnectionState.Recovering(reason))
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        val sni = validSni(prefs.getString("aether_sni", "") ?: "")
+        val transport = prefs.getString("aether_transport", "h3")
+            ?.takeIf { it in listOf("h2", "h3", "none") } ?: "h3"
+        val fragment = prefs.getBoolean("aether_fragment", true)
+        xray?.stop(); xray = null
+        aether?.stop(); aether = null
+        delay(1_000)
+        if (lastProtocol != "masque" && !identityExists(lastProtocol)) {
+            registerIdentities()
+        }
+        aether = startAether(
+            lastProtocol, "thorough", sni, transport, fragment,
+            useFixedPeer = false, quickReconnect = false,
+        )
+        if (!awaitTraffic(XrayConfig.AETHER_SOCKS_PORT, 180_000) {
+                aether?.isAlive == true
+            }
+        ) {
+            LogBus.log(LogSource.SYSTEM, "بازیابی: Aether دوباره وصل نشد")
+            return false
+        }
+        startXray(outbound)
+        if (!awaitTraffic(XrayConfig.SOCKS_INBOUND_PORT, XRAY_TIMEOUT_MS) {
+                xray?.isAlive == true && aether?.isAlive == true
+            }
+        ) {
+            LogBus.log(LogSource.SYSTEM, "بازیابی: Xray از داخل Aether وصل نشد")
+            return false
+        }
+        saveBestEndpoint(lastProtocol)
+        setState(ConnectionState.Connected)
+        startNotificationUpdater()
+        return true
     }
 
     private fun enterKillSwitch(reason: String) {
@@ -937,7 +1012,7 @@ class WolfVpnService : VpnService() {
             val bytes = Base64.decode(b64, Base64.DEFAULT)
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         }.getOrNull()
-        val connected = _state.value is ConnectionState.Connected
+        val connected = _state.value is ConnectionState.Connected || _state.value is ConnectionState.Recovering
         val durationText = if (connectedAtMs > 0L) {
             formatDuration(System.currentTimeMillis() - connectedAtMs)
         } else {
@@ -957,11 +1032,11 @@ class WolfVpnService : VpnService() {
             ""
         }
         val timerText = if (durationText.isNotBlank()) (if (fa) "⏱ مدت اتصال: $durationText" else "⏱ Connected: $durationText") else ""
-        val bigText = listOf(timerText, text, trafficText).filter { it.isNotBlank() }
+        val bigText = listOf(trafficText, text, timerText).filter { it.isNotBlank() }
             .joinToString("\n")
         val notification: Notification = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("OnlyWolfVPN 🐺")
-            .setContentText(listOf(timerText, trafficText).filter { it.isNotBlank() }.joinToString("  •  ").ifBlank { text })
+            .setContentText(listOf(trafficText, timerText).filter { it.isNotBlank() }.joinToString("  •  ").ifBlank { text })
             .setStyle(Notification.BigTextStyle().bigText(bigText))
             .setSmallIcon(R.drawable.ic_stat_wolf)
             .apply { if (logoBitmap != null) setLargeIcon(logoBitmap) }
@@ -998,7 +1073,7 @@ class WolfVpnService : VpnService() {
     private fun startNotificationUpdater() {
         notifJob?.cancel()
         notifJob = scope.launch {
-            while (isActive && _state.value is ConnectionState.Connected) {
+            while (isActive && (_state.value is ConnectionState.Connected || _state.value is ConnectionState.Recovering)) {
                 delay(1_000)
                 val now = System.currentTimeMillis()
                 val rx = uidRx(); val tx = uidTx()
