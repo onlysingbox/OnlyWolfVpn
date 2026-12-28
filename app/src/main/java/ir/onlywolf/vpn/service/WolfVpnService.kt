@@ -16,6 +16,7 @@ import ir.onlywolf.vpn.core.LogBus
 import ir.onlywolf.vpn.core.LogSource
 import ir.onlywolf.vpn.core.SocksProbe
 import ir.onlywolf.vpn.core.XrayConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -114,6 +115,11 @@ class WolfVpnService : VpnService() {
                 setState(ConnectionState.Connected)
                 LogBus.log(LogSource.SYSTEM, "متصل شد 🐺 اینترنت بین‌الملل از تونل رد می‌شود")
                 startSupervisor()
+            } catch (e: CancellationException) {
+                // User disconnect cancelled the connect job; disconnect()
+                // already tore everything down and set Idle. Don't turn a
+                // cancellation into an Error state via fail().
+                throw e
             } catch (e: Exception) {
                 fail("اتصال", e.message ?: e.javaClass.simpleName)
             }
@@ -305,7 +311,7 @@ class WolfVpnService : VpnService() {
     private fun startForegroundCompat(text: String) {
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(
+            manager?.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "OnlyWolfVpn", NotificationManager.IMPORTANCE_LOW)
             )
         }

@@ -154,6 +154,7 @@ private fun WolfApp() {
                             store.saveAll(profiles + profile)
                             store.select(profile.id)
                         }
+                        Unit
                     }
                 },
                 onSelect = { scope.launch { store.select(it) } },
