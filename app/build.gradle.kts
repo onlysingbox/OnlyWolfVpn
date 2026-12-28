@@ -43,13 +43,17 @@ abstract class GenerateLogoResTask : DefaultTask() {
     }
 }
 
-val generateLogoRes = tasks.register<GenerateLogoResTask>("generateLogoRes") {
-    logoB64.set(layout.projectDirectory.file("src/main/assets/logo.webp.b64"))
-    outputDir.set(layout.buildDirectory.dir("generated/logoRes"))
-}
-
 extensions.configure<com.android.build.api.variant.ApplicationAndroidComponentsExtension> {
     onVariants { variant ->
+        // One task + output dir per variant: sharing a single generated
+        // res dir across variants breaks Gradle task-dependency checks
+        // (unit-test resource tasks failed in CI from build 17 on).
+        val taskName = "generateLogoRes" +
+            variant.name.replaceFirstChar { it.uppercase() }
+        val generateLogoRes = tasks.register<GenerateLogoResTask>(taskName) {
+            logoB64.set(layout.projectDirectory.file("src/main/assets/logo.webp.b64"))
+            outputDir.set(layout.buildDirectory.dir("generated/logoRes/${variant.name}"))
+        }
         variant.sources.res?.addGeneratedSourceDirectory(
             generateLogoRes,
             GenerateLogoResTask::outputDir,
