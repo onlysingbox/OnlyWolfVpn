@@ -145,10 +145,20 @@ android {
                 "load=fail (${e.javaClass.simpleName}: ${e.message})"
             }
             println(
-                "::warning::KEYSTORE_DIAG $diag ksFileBytes=" +
+                "::error::KEYSTORE_DIAG $diag ksFileBytes=" +
                     "${java.io.File(ksPath).length()} storePassLen=${ksPass.length} " +
                     "keyPassLen=${keyPass.length} aliasLen=${alias.length}"
             )
+            if (!diag.startsWith("load=ok") || diag.contains("aliasPresent=false") ||
+                diag.contains("keyUnlock=false")
+            ) {
+                throw GradleException(
+                    "KEYSTORE_DIAG $diag ksFileBytes=${java.io.File(ksPath).length()} " +
+                        "storePassLen=${ksPass.length} keyPassLen=${keyPass.length} " +
+                        "aliasLen=${alias.length}: a signing secret value is corrupted " +
+                        "(likely a truncated phone paste). Re-paste the secrets."
+                )
+            }
         }
     }
 
