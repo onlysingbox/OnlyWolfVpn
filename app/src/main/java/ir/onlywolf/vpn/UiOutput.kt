@@ -1,0 +1,310 @@
+package ir.onlywolf.vpn
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.TrafficStats
+import android.net.VpnService
+import android.os.Process
+import android.graphics.BitmapFactory
+import android.os.Build
+import android.util.Base64
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import ir.onlywolf.vpn.core.ConnectionState
+import ir.onlywolf.vpn.core.LogBus
+import ir.onlywolf.vpn.core.LogSource
+import ir.onlywolf.vpn.core.Profile
+import ir.onlywolf.vpn.core.ProfileParser
+import ir.onlywolf.vpn.core.ProfileStore
+import ir.onlywolf.vpn.service.WolfVpnService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.InetSocketAddress
+import java.net.Socket
+
+// Neon blue palette matching the OnlyWolfVPN logo.
+@Composable
+fun OutputScreen(
+    palette: Palette,
+    fa: Boolean,
+    engine: String,
+    onEngineChange: (String) -> Unit,
+    profiles: List<Profile>,
+    selectedId: String?,
+    psiphonRegion: String,
+    psiphonRegions: List<String>,
+    onPsiphonRegionChange: (String) -> Unit,
+    torRegion: String,
+    onTorRegionChange: (String) -> Unit,
+    onAddClick: () -> Unit,
+    onSelect: (String) -> Unit,
+    onDelete: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text(
+            if (fa) "خروجی" else "Output",
+            color = palette.text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+        )
+        SettingsCard(palette) {
+            Column {
+                Text(
+                    if (fa) "موتور خروجی" else "Output engine",
+                    color = palette.text, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip(palette, "Xray", engine == "xray") { onEngineChange("xray") }
+                    ChoiceChip(palette, "Psiphon", engine == "psiphon") { onEngineChange("psiphon") }
+                    ChoiceChip(palette, "Tor", engine == "tor") { onEngineChange("tor") }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip(palette, "Aether", engine == "aether") { onEngineChange("aether") }
+                    ChoiceChip(palette, "Proxy", engine == "proxy") { onEngineChange("proxy") }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    when (engine) {
+                        "psiphon" -> if (fa) "سایفون جای Xray؛ کانفیگ لازم نیست."
+                            else "Psiphon instead of Xray; no config needed."
+                        "tor" -> if (fa) "تور جای Xray؛ کانفیگ لازم نیست، کندتر است."
+                            else "Tor instead of Xray; no config needed, slower."
+                        "aether" -> if (fa) "فقط Aether؛ بدون Xray."
+                            else "Aether only; no Xray."
+                        "proxy" -> if (fa) "فقط پروکسی اول؛ در تب ورودی تنظیمش کن."
+                            else "First-hop proxy only; configure it in Input."
+                        else -> if (fa) "Xray از داخل هاپ اول به سرورت وصل می‌شود."
+                            else "Xray connects to your server through the first hop."
+                    },
+                    color = palette.subText, fontSize = 12.sp,
+                )
+            }
+        }
+        SettingsCard(palette) {
+            Column {
+                Text(
+                    if (fa) "کشور سایفون" else "Psiphon country",
+                    color = palette.text, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (fa) "سریع‌ترین (خودکار) یا کشور خروجی مشخص. ✓ یعنی سایفون گفته این کشور موجود است."
+                    else "Fastest (auto) or a specific egress country. ✓ = Psiphon reported it available.",
+                    color = palette.subText, fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                val countries = listOf(
+                    "" to if (fa) "سریع‌ترین (خودکار)" else "Fastest (auto)",
+                    "AT" to "Austria", "BE" to "Belgium", "BG" to "Bulgaria",
+                    "CA" to "Canada", "CH" to "Switzerland", "CZ" to "Czechia",
+                    "DE" to "Germany", "DK" to "Denmark", "EE" to "Estonia",
+                    "ES" to "Spain", "FI" to "Finland", "FR" to "France",
+                    "GB" to "United Kingdom", "HU" to "Hungary", "IE" to "Ireland",
+                    "IN" to "India", "IT" to "Italy", "JP" to "Japan",
+                    "LV" to "Latvia", "NL" to "Netherlands", "NO" to "Norway",
+                    "PL" to "Poland", "RO" to "Romania", "RS" to "Serbia",
+                    "SE" to "Sweden", "SG" to "Singapore", "SK" to "Slovakia",
+                    "UA" to "Ukraine", "US" to "United States",
+                )
+                countries.chunked(3).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { (code, name) ->
+                            ChoiceChip(
+                                palette,
+                                (if (code.isNotBlank() && code in psiphonRegions) "✓ " else "") +
+                                    if (code.isBlank()) name else "$code $name",
+                                psiphonRegion == code,
+                            ) { onPsiphonRegionChange(code) }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+        }
+        SettingsCard(palette) {
+            Column {
+                Text(
+                    if (fa) "کشور خروجی تور" else "Tor exit country",
+                    color = palette.text, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (fa) "خودکار یا کشور مشخص (ExitNodes). کشور مشخص ممکن است اتصال را کندتر کند."
+                    else "Auto or a specific exit country (ExitNodes). A specific country may be slower.",
+                    color = palette.subText, fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                val torCountries = listOf(
+                    "" to if (fa) "خودکار" else "Auto",
+                    "de" to "Germany", "nl" to "Netherlands", "fr" to "France",
+                    "gb" to "United Kingdom", "us" to "United States",
+                    "ca" to "Canada", "ch" to "Switzerland", "se" to "Sweden",
+                    "no" to "Norway", "fi" to "Finland", "at" to "Austria",
+                    "be" to "Belgium", "es" to "Spain", "it" to "Italy",
+                    "pl" to "Poland", "cz" to "Czechia", "ro" to "Romania",
+                    "jp" to "Japan", "sg" to "Singapore", "au" to "Australia",
+                )
+                torCountries.chunked(3).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { (code, name) ->
+                            ChoiceChip(
+                                palette,
+                                if (code.isBlank()) name else "${code.uppercase()} $name",
+                                torRegion == code,
+                            ) { onTorRegionChange(code) }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+        }
+        SettingsCard(palette) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (fa) "پروفایل‌های Xray" else "Xray profiles",
+                        color = palette.text, fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        modifier = Modifier.size(36.dp).clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(Cyan, Blue)))
+                            .clickable { onAddClick() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("+", color = Color.White, fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (profiles.isEmpty()) {
+                    Text(
+                        if (fa) "پروفایلی نیست؛ با + کانفیگ اضافه کن."
+                        else "No profiles yet; add a config with +.",
+                        color = palette.subText, fontSize = 13.sp,
+                    )
+                }
+                profiles.forEach { profile ->
+                    val selected = profile.id == selectedId
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) palette.cardSelected else palette.chipBg)
+                            .clickable { onSelect(profile.id) }
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(if (selected) "✓" else "○",
+                            color = if (selected) Cyan else palette.subText,
+                            fontSize = 18.sp,
+                            modifier = Modifier.padding(horizontal = 6.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(profile.name, color = palette.text, fontSize = 15.sp,
+                                fontWeight = if (selected) FontWeight.Bold
+                                    else FontWeight.Normal)
+                            Text(profile.protocol.uppercase(), color = Cyan, fontSize = 11.sp)
+                        }
+                        Button(
+                            onClick = { onDelete(profile.id) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Red.copy(alpha = 0.85f),
+                                contentColor = Color.White,
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text(if (fa) "حذف" else "Delete", fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
