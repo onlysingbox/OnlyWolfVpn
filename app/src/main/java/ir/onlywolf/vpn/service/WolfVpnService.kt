@@ -415,7 +415,7 @@ class WolfVpnService : VpnService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val fa = getSharedPreferences("settings", MODE_PRIVATE)
-            .getString("language", "fa") != "en"
+            .getString("lang", "en") != "en"
         // Full-color logo as the large icon in the notification shade; the
         // status-bar small icon is a monochrome wolf silhouette vector
         // (Android uses only the alpha channel there — a color bitmap

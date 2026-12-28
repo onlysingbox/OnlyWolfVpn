@@ -283,7 +283,7 @@ private fun WolfApp() {
         context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     }
     var dark by remember { mutableStateOf(prefs.getBoolean("dark", true)) }
-    var fa by remember { mutableStateOf(prefs.getString("lang", "fa") != "en") }
+    var fa by remember { mutableStateOf(prefs.getString("lang", "en") != "en") }
     var aetherProtocol by remember { mutableStateOf(prefs.getString("aether_protocol", "masque") ?: "masque") }
     var aetherScan by remember { mutableStateOf(prefs.getString("aether_scan", "turbo") ?: "turbo") }
     var aetherFallback by remember { mutableStateOf(prefs.getBoolean("aether_fallback", true)) }
