@@ -39,6 +39,15 @@ class CoreProcess(
         }
     }
 
+    suspend fun awaitExit(timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (!isAlive) return true
+            kotlinx.coroutines.delay(500)
+        }
+        return !isAlive
+    }
+
     fun stop() {
         val p = process ?: return
         process = null

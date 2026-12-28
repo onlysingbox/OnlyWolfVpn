@@ -136,20 +136,42 @@ class WolfVpnService : VpnService() {
                 val sni = validSni(prefs.getString("aether_sni", "") ?: "")
                 val transport = prefs.getString("aether_transport", "h3")?.takeIf { it in listOf("h2","h3","none") } ?: "h3"
                 val fragment = prefs.getBoolean("aether_fragment", true)
-                val protocols = if (fallback) {
-                    listOf(chosen) + listOf("masque", "wg", "gool", "gool-classic").filter { it != chosen }
-                } else {
-                    listOf(chosen)
+                // (protocol, rescan) attempts. A WG-family tunnel can
+                // validate then go stale on the same endpoint; retrying
+                // the cached endpoint loops forever, so the second
+                // attempt forces a fresh thorough rescan for a
+                // different endpoint/port.
+                val protocols: List<Pair<String, Boolean>> = buildList {
+                    add(chosen to false)
+                    if (chosen != "masque") add(chosen to true)
+                    if (fallback) {
+                        listOf("masque", "wg", "gool", "gool-classic")
+                            .filter { it != chosen }
+                            .forEach { add(it to false) }
+                    }
                 }
                 var aetherOk = false
-                for ((index, protocol) in protocols.withIndex()) {
+                for ((index, attempt) in protocols.withIndex()) {
+                    val (protocol, rescan) = attempt
                     LogBus.log(
                         LogSource.SYSTEM,
                         "تلاش Aether با پروتکل ${protocolName(protocol)} و اسکن $scan و SNI=$sni و ترنسپورت ${if (transport=="none") "Nothing (پیش‌فرض Aether)" else transport.uppercase()}" + if (transport == "h2" && fragment) " + Fragment" else "" +
                             if (protocols.size > 1) " (${index + 1}/${protocols.size})" else "",
                     )
+                    // Pre-register missing identities directly (with
+                    // fragment) so Gool does not have to register its
+                    // WG identity through the MASQUE tunnel, where it
+                    // hangs; same for plain WG/Classic first run.
+                    if (protocol != "masque" && !identityExists(protocol)) {
+                        registerIdentities()
+                    }
                     val logMark = LogBus.lines.value.size
-                    aether = startAether(protocol, scan, sni, transport, fragment)
+                    aether = startAether(
+                        protocol,
+                        if (rescan) "thorough" else scan,
+                        sni, transport, fragment,
+                        quickReconnect = if (rescan) false else null,
+                    )
                     // Gool registers a WireGuard identity through the
                     // MASQUE tunnel; if that registration hangs (seen in
                     // Omid's log: api.devices.cloudflare.com timeout after
@@ -188,13 +210,34 @@ class WolfVpnService : VpnService() {
                             earlyAbort = goolRegistrationFailed,
                         ) { aether?.isAlive == true }
                     ) {
+                        // Stability window: WG validated then went stale
+                        // ~11s later. Hold 12s and probe again before
+                        // handing the tunnel to Xray; a tunnel that
+                        // dies here retries with a fresh rescan instead
+                        // of looping on the dead endpoint.
                         LogBus.log(
                             LogSource.SYSTEM,
-                            "Aether با پروتکل ${protocolName(protocol)} وصل شد",
+                            "Aether/${protocolName(protocol)} تأیید شد؛ چک پایداری ۱۲ ثانیه‌ای…",
                         )
-                        saveBestEndpoint(protocol)
-                        aetherOk = true
-                        break
+                        delay(12_000)
+                        val stableMs = if (aether?.isAlive == true) {
+                            SocksProbe.probe(XrayConfig.AETHER_SOCKS_PORT, timeoutMs = 8_000)
+                        } else {
+                            null
+                        }
+                        if (stableMs != null) {
+                            LogBus.log(
+                                LogSource.SYSTEM,
+                                "Aether با پروتکل ${protocolName(protocol)} وصل و پایدار شد (${stableMs}ms)",
+                            )
+                            saveBestEndpoint(protocol)
+                            aetherOk = true
+                            break
+                        }
+                        LogBus.log(
+                            LogSource.SYSTEM,
+                            "تونل ${protocolName(protocol)} بعد از تأیید قطع/stale شد؛ تلاش بعدی با اسکن تازه",
+                        )
                     }
                     LogBus.log(
                         LogSource.SYSTEM,
@@ -342,7 +385,7 @@ class WolfVpnService : VpnService() {
             "--bind", "127.0.0.1:$bindPort",
         )
         if (protocol == "wg" || protocol == "gool-classic") {
-            command += listOf("--keepalive", "25")
+            command += listOf("--keepalive", "5")
         }
         // --fragment fragments the WARP API registration ClientHello
         // for EVERY protocol (guide), plus the MASQUE H2 carrier.
@@ -417,6 +460,12 @@ class WolfVpnService : VpnService() {
             if (peer == null) env["AETHER_WIW_PEERS"] = "auto"
         }
         if (fragment) env["AETHER_MASQUE_H2_FRAGMENT"] = "1"
+        // WG tunnel was declared dead after 11.1s without peer data
+        // (188.114.97.1:4500) even though it had validated; give the
+        // peer a longer stale window and validate longer. Keepalive
+        // is 5s (above), inside this window.
+        env["AETHER_WG_STALE_SECS"] = "45"
+        env["AETHER_WG_VALIDATE_SECS"] = "20"
         if (protocol == "masque" || protocol == "gool") {
             env["AETHER_MASQUE_SNI"] = sni
             // Nothing: set no transport env at all -> Aether default.
@@ -457,6 +506,45 @@ class WolfVpnService : VpnService() {
             else -> listOf("aether.toml", "aether-wg.toml")
         }
         return names.any { File(dir, it).let { f -> f.exists() && f.length() > 0 } }
+    }
+
+    /**
+     * Run `aether --register all --fragment` once (90s cap) to create
+     * WG/Gool identities directly. Gool otherwise registers through
+     * the MASQUE tunnel and hangs there on Irancell. Failure is logged
+     * and the normal attempt still runs (Aether retries internally).
+     */
+    private suspend fun registerIdentities() {
+        val dir = File(filesDir, "aether").apply { mkdirs() }
+        migrateIdentityFiles(dir)
+        val bin = File(applicationInfo.nativeLibraryDir, "libaether.so")
+        LogBus.log(
+            LogSource.SYSTEM,
+            "ثبت هویت‌های Aether قبل از اتصال (--register all --fragment)…",
+        )
+        val proc = CoreProcess(
+            source = LogSource.AETHER,
+            command = listOf(bin.absolutePath, "--register", "all", "--fragment"),
+            workDir = dir,
+            env = mapOf(
+                "HOME" to dir.absolutePath,
+                "TMPDIR" to cacheDir.absolutePath,
+                "AETHER_CONFIG" to File(dir, "aether.toml").absolutePath,
+                "AETHER_WG_CONFIG" to File(dir, "aether.toml").absolutePath,
+                "AETHER_MASQUE_CONFIG" to File(dir, "aether-masque.toml").absolutePath,
+                "AETHER_MASQUE_H2_FRAGMENT" to "1",
+            ),
+        ).also { it.start(scope) }
+        if (!proc.awaitExit(90_000)) {
+            LogBus.log(LogSource.SYSTEM, "ثبت هویت در ۹۰ ثانیه تمام نشد؛ ادامه با تلاش عادی")
+            proc.stop()
+        } else {
+            LogBus.log(
+                LogSource.SYSTEM,
+                "ثبت هویت تمام شد؛ فایل‌ها: " +
+                    (dir.listFiles()?.joinToString { it.name } ?: "-"),
+            )
+        }
     }
 
     // ---------------- Find Best Endpoint (Settings) ----------------
