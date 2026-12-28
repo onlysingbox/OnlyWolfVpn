@@ -344,6 +344,8 @@ val buildLyrebird by tasks.registering(Exec::class) {
     commandLine(
         "bash", "-c", """
         set -euxo pipefail
+        exec > >(tee /tmp/lyrebird.log) 2>&1
+        trap 'echo "::error::LYREBIRD_FAILED $(tail -c 1400 /tmp/lyrebird.log | tr "\n" " ")"' ERR
         work="${'$'}(mktemp -d)"
         git clone --depth 1 --branch lyrebird-0.8.1 \
           https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird.git \
