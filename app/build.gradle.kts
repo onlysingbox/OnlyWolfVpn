@@ -6,6 +6,21 @@ import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.TaskAction
 
+// Surface the real build failure as an Actions annotation (full logs are
+// not readable from here).
+gradle.buildFinished {
+    failure?.let { f ->
+        var cause: Throwable? = f
+        val sb = StringBuilder()
+        while (cause != null) {
+            sb.append(cause.javaClass.simpleName).append(": ")
+                .append(cause.message).append(" | ")
+            cause = cause.cause
+        }
+        println("::error::BUILD_FAILURE " + sb.toString().take(1800))
+    }
+}
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -193,21 +208,6 @@ android {
             // be extracted to real files under nativeLibraryDir.
             useLegacyPackaging = true
         }
-    }
-}
-
-// Surface the real build failure as an Actions annotation (full logs are
-// not readable from here).
-gradle.buildFinished {
-    failure?.let { f ->
-        var cause: Throwable? = f
-        val sb = StringBuilder()
-        while (cause != null) {
-            sb.append(cause.javaClass.simpleName).append(": ")
-                .append(cause.message).append(" | ")
-            cause = cause.cause
-        }
-        println("::error::BUILD_FAILURE " + sb.toString().take(1800))
     }
 }
 
