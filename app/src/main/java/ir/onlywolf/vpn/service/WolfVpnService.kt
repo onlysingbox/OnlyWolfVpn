@@ -110,6 +110,7 @@ class WolfVpnService : VpnService() {
                 val chosen = prefs.getString("aether_protocol", "masque") ?: "masque"
                 val scan = prefs.getString("aether_scan", "turbo") ?: "turbo"
                 val fallback = prefs.getBoolean("aether_fallback", true)
+                val sni = validSni(prefs.getString("aether_sni", "") ?: "")
                 val protocols = if (fallback) {
                     listOf(chosen) + listOf("masque", "wg", "gool").filter { it != chosen }
                 } else {
@@ -119,18 +120,32 @@ class WolfVpnService : VpnService() {
                 for ((index, protocol) in protocols.withIndex()) {
                     LogBus.log(
                         LogSource.SYSTEM,
-                        "تلاش Aether با پروتکل ${protocolName(protocol)} و اسکن $scan" +
+                        "تلاش Aether با پروتکل ${protocolName(protocol)} و اسکن $scan و SNI=$sni" +
                             if (protocols.size > 1) " (${index + 1}/${protocols.size})" else "",
                     )
-                    startAether(protocol, scan)
-                    val timeout = if (protocols.size > 1) {
-                        AETHER_FALLBACK_TIMEOUT_MS
-                    } else {
-                        AETHER_TIMEOUT_MS
+                    startAether(protocol, scan, sni)
+                    // Gool registers a WireGuard identity through the
+                    // MASQUE tunnel; if that registration hangs (seen in
+                    // Omid's log: api.devices.cloudflare.com timeout after
+                    // MASQUE itself validated), bail out early and fall
+                    // back to plain MASQUE instead of waiting/killing a
+                    // validated tunnel.
+                    val timeout = when {
+                        protocols.size == 1 -> AETHER_TIMEOUT_MS
+                        protocol == "gool" -> AETHER_GOOL_TIMEOUT_MS
+                        else -> AETHER_FALLBACK_TIMEOUT_MS
                     }
-                    if (awaitTraffic(XrayConfig.AETHER_SOCKS_PORT, timeout) {
-                            aether?.isAlive == true
+                    val goolRegistrationFailed = {
+                        protocol == "gool" && LogBus.lines.value.takeLast(40).any {
+                            it.source == LogSource.AETHER &&
+                                ("registration retry" in it.text ||
+                                    "did not answer" in it.text)
                         }
+                    }
+                    if (awaitTraffic(
+                            XrayConfig.AETHER_SOCKS_PORT, timeout,
+                            earlyAbort = goolRegistrationFailed,
+                        ) { aether?.isAlive == true }
                     ) {
                         LogBus.log(
                             LogSource.SYSTEM,
@@ -200,11 +215,19 @@ class WolfVpnService : VpnService() {
     private suspend fun awaitTraffic(
         socksPort: Int,
         timeoutMs: Long,
+        earlyAbort: () -> Boolean = { false },
         alive: () -> Boolean,
     ): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (!alive()) return false
+            if (earlyAbort()) {
+                LogBus.log(
+                    LogSource.SYSTEM,
+                    "ثبت Gool ناموفق بود؛ برگشت به MASQUE ساده…",
+                )
+                return false
+            }
             val ms = SocksProbe.probe(socksPort, timeoutMs = 8_000)
             if (ms != null) {
                 LogBus.log(LogSource.SYSTEM, "تست ترافیک واقعی روی پورت $socksPort موفق (${ms}ms)")
@@ -215,13 +238,21 @@ class WolfVpnService : VpnService() {
         return false
     }
 
+    private fun validSni(raw: String): String {
+        val v = raw.trim().lowercase()
+        val ok = v.isNotEmpty() && v.length <= 253 &&
+            Regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+                .matches(v)
+        return if (ok) v else DEFAULT_SNI
+    }
+
     private fun protocolName(protocol: String): String = when (protocol) {
         "wg" -> "WireGuard"
         "gool" -> "Gool"
         else -> "MASQUE"
     }
 
-    private fun startAether(protocol: String, scan: String) {
+    private fun startAether(protocol: String, scan: String, sni: String) {
         val dir = File(filesDir, "aether").apply { mkdirs() }
         val bin = File(applicationInfo.nativeLibraryDir, "libaether.so")
         val protocolFlag = when (protocol) {
@@ -234,17 +265,24 @@ class WolfVpnService : VpnService() {
         } else {
             "turbo"
         }
+        val command = mutableListOf(
+            bin.absolutePath,
+            protocolFlag, "--scan", scanFlag, "-4",
+            "--bind", "127.0.0.1:${XrayConfig.AETHER_SOCKS_PORT}",
+        )
+        // SNI only applies to MASQUE transports (plain MASQUE and Gool's
+        // outer MASQUE hop); WireGuard has no TLS ClientHello.
+        if (protocol != "wg") {
+            command += listOf("--masque-sni", sni)
+        }
         aether = CoreProcess(
             source = LogSource.AETHER,
-            command = listOf(
-                bin.absolutePath,
-                protocolFlag, "--scan", scanFlag, "-4",
-                "--bind", "127.0.0.1:${XrayConfig.AETHER_SOCKS_PORT}",
-            ),
+            command = command,
             workDir = dir,
             env = mapOf(
                 "HOME" to dir.absolutePath,
                 "TMPDIR" to cacheDir.absolutePath,
+                "AETHER_MASQUE_SNI" to sni,
             ),
         ).also { it.start(scope) }
     }
@@ -534,6 +572,8 @@ class WolfVpnService : VpnService() {
         private const val MAPDNS_IPV4 = "198.18.0.2"
         private const val AETHER_TIMEOUT_MS = 180_000L
         private const val AETHER_FALLBACK_TIMEOUT_MS = 90_000L
+        private const val AETHER_GOOL_TIMEOUT_MS = 60_000L
+        private const val DEFAULT_SNI = "www.cloudflare.com"
         private const val XRAY_TIMEOUT_MS = 90_000L
 
         private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)

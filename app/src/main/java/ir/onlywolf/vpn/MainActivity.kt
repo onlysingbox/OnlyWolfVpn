@@ -20,6 +20,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -177,6 +178,10 @@ private data class Strings(
     val aetherVersion: String,
     val xrayVersion: String,
     val hevVersion: String,
+    val system: String,
+    val aetherSni: String,
+    val sniHint: String,
+    val sniInvalid: String,
 )
 
 private val FaStrings = Strings(
@@ -213,6 +218,10 @@ private val FaStrings = Strings(
     aetherVersion = "نسخه Aether",
     xrayVersion = "نسخه Xray",
     hevVersion = "نسخه hev-socks5-tunnel",
+    system = "سیستم",
+    aetherSni = "SNI اتر (MASQUE)",
+    sniHint = "خالی = پیش‌فرض www.cloudflare.com؛ مثلاً consumer-masque.cloudflareclient.com",
+    sniInvalid = "SNI معتبر نیست؛ فقط نام دامنه بنویس",
 )
 
 private val EnStrings = Strings(
@@ -249,6 +258,10 @@ private val EnStrings = Strings(
     aetherVersion = "Aether version",
     xrayVersion = "Xray version",
     hevVersion = "hev-socks5-tunnel version",
+    system = "System",
+    aetherSni = "Aether SNI (MASQUE)",
+    sniHint = "Empty = default www.cloudflare.com; e.g. consumer-masque.cloudflareclient.com",
+    sniInvalid = "Invalid SNI; enter a hostname only",
 )
 
 private fun stateLabel(state: ConnectionState, fa: Boolean): String = when (state) {
@@ -287,6 +300,7 @@ private fun WolfApp() {
     var aetherProtocol by remember { mutableStateOf(prefs.getString("aether_protocol", "masque") ?: "masque") }
     var aetherScan by remember { mutableStateOf(prefs.getString("aether_scan", "turbo") ?: "turbo") }
     var aetherFallback by remember { mutableStateOf(prefs.getBoolean("aether_fallback", true)) }
+    var aetherSni by remember { mutableStateOf(prefs.getString("aether_sni", "") ?: "") }
     val palette = if (dark) DarkPalette else LightPalette
     val strings = if (fa) FaStrings else EnStrings
 
@@ -379,7 +393,7 @@ private fun WolfApp() {
                                     }
                                 },
                             )
-                            1 -> LogsScreen(palette = palette, strings = strings)
+                            1 -> LogsScreen(palette = palette, strings = strings, fa = fa)
                             else -> SettingsScreen(
                                 palette = palette,
                                 strings = strings,
@@ -407,6 +421,11 @@ private fun WolfApp() {
                                 onFallbackChange = {
                                     aetherFallback = it
                                     prefs.edit().putBoolean("aether_fallback", it).apply()
+                                },
+                                aetherSni = aetherSni,
+                                onSniChange = {
+                                    aetherSni = it
+                                    prefs.edit().putString("aether_sni", it.trim()).apply()
                                 },
                             )
                         }
@@ -946,6 +965,8 @@ private fun SettingsScreen(
     onScanChange: (String) -> Unit,
     aetherFallback: Boolean,
     onFallbackChange: (Boolean) -> Unit,
+    aetherSni: String,
+    onSniChange: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val appVersion = remember {
@@ -1040,6 +1061,31 @@ private fun SettingsScreen(
                     Switch(checked = aetherFallback, onCheckedChange = onFallbackChange)
                 }
                 Text(strings.fallbackHint, color = palette.subText, fontSize = 12.sp)
+            }
+        }
+
+        SettingsCard(palette) {
+            Column {
+                Text(strings.aetherSni, color = palette.text, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                val sniValid = aetherSni.isBlank() || Regex(
+                    "^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$"
+                ).matches(aetherSni.trim())
+                OutlinedTextField(
+                    value = aetherSni,
+                    onValueChange = { onSniChange(it.filter { c -> !c.isWhitespace() }) },
+                    placeholder = { Text("www.cloudflare.com") },
+                    singleLine = true,
+                    isError = !sniValid,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    if (sniValid) strings.sniHint else strings.sniInvalid,
+                    color = if (sniValid) palette.subText else Red,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
             }
         }
 
@@ -1178,7 +1224,7 @@ private fun AddProfileDialog(
 }
 
 @Composable
-private fun LogsScreen(palette: Palette, strings: Strings) {
+private fun LogsScreen(palette: Palette, strings: Strings, fa: Boolean) {
     val lines by LogBus.lines.collectAsState()
     var filter by remember { mutableStateOf<LogSource?>(null) }
     val shown = if (filter == null) lines else lines.filter { it.source == filter }
@@ -1186,15 +1232,30 @@ private fun LogsScreen(palette: Palette, strings: Strings) {
     LaunchedEffect(shown.size) {
         if (shown.isNotEmpty()) listState.animateScrollToItem(shown.lastIndex)
     }
+    fun sourceLabel(source: LogSource): String =
+        if (source == LogSource.SYSTEM) strings.system else source.label
     Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-        Text(
-            strings.logs,
-            color = palette.text,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                strings.logs,
+                color = palette.text,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { LogBus.clear() }) {
+                Text(strings.clear, color = Cyan, maxLines = 1, softWrap = false)
+            }
+        }
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
             FilterChip(
                 selected = filter == null,
                 onClick = { filter = null },
@@ -1209,7 +1270,7 @@ private fun LogsScreen(palette: Palette, strings: Strings) {
                 FilterChip(
                     selected = filter == source,
                     onClick = { filter = source },
-                    label = { Text(source.label) },
+                    label = { Text(sourceLabel(source), maxLines = 1, softWrap = false) },
                     colors = FilterChipDefaults.filterChipColors(
                         labelColor = palette.text,
                         selectedContainerColor = Blue,
@@ -1217,14 +1278,11 @@ private fun LogsScreen(palette: Palette, strings: Strings) {
                     ),
                 )
             }
-            TextButton(onClick = { LogBus.clear() }) {
-                Text(strings.clear, color = Cyan)
-            }
         }
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
             items(shown) { line ->
                 Text(
-                    "${line.time} [${line.source.label}] ${line.text}",
+                    "${line.time} [${sourceLabel(line.source)}] ${line.text}",
                     color = palette.text,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
