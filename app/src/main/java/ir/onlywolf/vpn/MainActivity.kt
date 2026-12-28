@@ -459,18 +459,19 @@ private fun HomeScreen(
                                     )
                                     // Server ping next to the name; tap to retest.
                                     val pingMs = profilePings[profile.id]
+                                    val pingValue = pingMs ?: -2L
                                     val pingText = when {
                                         profile.id in pingingProfiles -> "…"
                                         pingMs == null -> "—"
-                                        pingMs < 0 -> "تایم‌اوت"
+                                        pingValue < 0 -> "تایم‌اوت"
                                         else -> "${pingMs}ms"
                                     }
                                     val pingColor = when {
                                         pingMs == null || profile.id in pingingProfiles ->
                                             Color(0xFF93C5FD)
-                                        pingMs < 0 -> Red
-                                        pingMs < 200 -> Green
-                                        pingMs < 600 -> Orange
+                                        pingValue < 0 -> Red
+                                        pingValue < 200 -> Green
+                                        pingValue < 600 -> Orange
                                         else -> Red
                                     }
                                     Text(

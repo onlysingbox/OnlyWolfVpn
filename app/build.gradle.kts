@@ -30,10 +30,10 @@ val decodeLogo = tasks.register("decodeLogo") {
 }
 
 // Make sure the logo resources exist before any resource merge/process task.
-tasks.matching { it.name.contains("Resources") }.configureEach {
-    dependsOn(decodeLogo)
-}
-tasks.named("preBuild") { dependsOn(decodeLogo) }
+// (matching/configureEach is lazy: AGP creates these tasks after evaluation,
+// so tasks.named("preBuild") here would fail configuration.)
+tasks.matching { it.name.contains("Resources") || it.name == "preBuild" }
+    .configureEach { dependsOn(decodeLogo) }
 
 android {
     namespace = "ir.onlywolf.vpn"
