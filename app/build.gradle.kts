@@ -1,4 +1,10 @@
 import java.util.Base64
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.TaskAction
 
 plugins {
     alias(libs.plugins.android.application)
@@ -8,17 +14,22 @@ plugins {
 
 // Launcher icon: the logo ships as base64 text in assets (snapshot pushes
 // are UTF-8 only, so no binary webp can be committed). Decode it into a
-// generated res dir at build time and wire that dir into the main source
-// set, so CI produces a real @mipmap/ic_launcher from the logo.
-val logoB64File = layout.projectDirectory.file("src/main/assets/logo.webp.b64")
-val generatedLogoResDir = layout.buildDirectory.dir("generated/logoRes")
-val generateLogoRes by tasks.registering {
-    inputs.file(logoB64File)
-    outputs.dir(generatedLogoResDir)
-    doLast {
+// generated res dir at build time and register that dir through the AGP
+// variant API (addGeneratedSourceDirectory), which wires the task
+// dependency into every resource task correctly. The previous
+// sourceSets + configureEach wiring missed tasks and failed CI.
+abstract class GenerateLogoResTask : DefaultTask() {
+    @get:InputFile
+    abstract val logoB64: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
         val bytes = Base64.getMimeDecoder()
-            .decode(logoB64File.asFile.readText().trim())
-        val root = generatedLogoResDir.get().asFile
+            .decode(logoB64.get().asFile.readText().trim())
+        val root = outputDir.get().asFile
         listOf(
             "mipmap-xxxhdpi/ic_launcher.webp",
             "mipmap-xxxhdpi/ic_launcher_round.webp",
@@ -31,23 +42,24 @@ val generateLogoRes by tasks.registering {
         }
     }
 }
-tasks.configureEach {
-    if ((name.startsWith("merge") && name.endsWith("Resources")) ||
-        (name.startsWith("process") && name.endsWith("Resources"))
-    ) {
-        dependsOn(generateLogoRes)
+
+val generateLogoRes = tasks.register<GenerateLogoResTask>("generateLogoRes") {
+    logoB64.set(layout.projectDirectory.file("src/main/assets/logo.webp.b64"))
+    outputDir.set(layout.buildDirectory.dir("generated/logoRes"))
+}
+
+extensions.configure<com.android.build.api.variant.ApplicationAndroidComponentsExtension> {
+    onVariants { variant ->
+        variant.sources.res?.addGeneratedSourceDirectory(
+            generateLogoRes,
+            GenerateLogoResTask::outputDir,
+        )
     }
 }
 
 android {
     namespace = "ir.onlywolf.vpn"
     compileSdk = 35
-
-    sourceSets {
-        getByName("main") {
-            res.srcDir(generatedLogoResDir)
-        }
-    }
 
     defaultConfig {
         applicationId = "ir.onlywolf.vpn"
