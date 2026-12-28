@@ -52,6 +52,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -270,7 +271,7 @@ private fun HomeScreen(
                 contentDescription = "OnlyWolfVPN",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .align(Alignment.TopLeft)
+                    .align(AbsoluteAlignment.TopLeft)
                     .size(60.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .border(1.dp, Cyan.copy(alpha = 0.7f), RoundedCornerShape(14.dp)),
@@ -289,7 +290,7 @@ private fun HomeScreen(
                     contentColor = Cyan,
                 ),
                 shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.align(Alignment.TopRight),
+                modifier = Modifier.align(AbsoluteAlignment.TopRight),
             ) {
                 Text("لاگ‌ها", fontSize = 13.sp)
             }
