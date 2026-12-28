@@ -349,7 +349,11 @@ val diagnoseKotlin by tasks.registering(Exec::class) {
         commandLine(args)
     }
     doLast {
-        println("::error::DIAG_LOG " + out.toString().replace("\n", " || ").take(3500))
+        val lines = out.toString().lines().filter {
+            it.contains("Caused") || it.contains("error:") || it.contains("Exception") ||
+            it.contains("attachment") || it.contains("While analysing") || it.contains("Duplicate")
+        }
+        println("::error::DIAG_LOG " + lines.joinToString(" || ").take(3500))
     }
 }
 tasks.matching { it.name == "compileReleaseKotlin" }.configureEach { dependsOn(diagnoseKotlin) }
