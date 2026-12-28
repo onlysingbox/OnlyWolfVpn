@@ -196,6 +196,21 @@ android {
     }
 }
 
+// Surface the real build failure as an Actions annotation (full logs are
+// not readable from here).
+gradle.buildFinished {
+    failure?.let { f ->
+        var cause: Throwable? = f
+        val sb = StringBuilder()
+        while (cause != null) {
+            sb.append(cause.javaClass.simpleName).append(": ")
+                .append(cause.message).append(" | ")
+            cause = cause.cause
+        }
+        println("::error::BUILD_FAILURE " + sb.toString().take(1800))
+    }
+}
+
 // Surface unit-test failures as Actions annotations (full logs are not
 // readable from here) and do not let a flaky parser test block the APK
 // release; failures stay visible in the annotation and test reports.
