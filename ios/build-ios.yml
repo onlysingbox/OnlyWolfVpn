@@ -1,0 +1,41 @@
+name: Build iOS IPA (unsigned)
+on:
+  workflow_dispatch:
+  push:
+    paths: ["ios/**"]
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen + Rust iOS target
+        run: |
+          brew install xcodegen
+          rustup target add aarch64-apple-ios
+      - name: Build Aether staticlib for iOS arm64
+        run: |
+          git clone --depth 1 --branch v2.5.0 https://github.com/CluvexStudio/Aether aether-src
+          git clone --depth 1 https://github.com/cloudflare/quiche aether-src/../quiche || true
+          cd aether-src/aether
+          cargo build --release --target aarch64-apple-ios --lib
+          mkdir -p ../../ios/Frameworks
+          cp target/aarch64-apple-ios/release/libaether.a ../../ios/Frameworks/
+      - name: Fetch LibXray XCFramework
+        run: |
+          echo "Pin XTLS/libXray release asset libxray-apple-cgo.zip here"
+      - name: Generate project + build unsigned
+        working-directory: ios
+        run: |
+          xcodegen generate
+          xcodebuild -project OnlyWolfVpn.xcodeproj -scheme OnlyWolfVpn \
+            -configuration Release -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO build
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R ~/Library/Developer/Xcode/DerivedData/*/Build/Products/Release-iphoneos/OnlyWolfVpn.app Payload/
+          zip -r OnlyWolfVpn-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OnlyWolfVpn-unsigned-ipa
+          path: OnlyWolfVpn-unsigned.ipa
