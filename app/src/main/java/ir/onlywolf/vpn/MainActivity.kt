@@ -74,8 +74,13 @@ import ir.onlywolf.vpn.core.Profile
 import ir.onlywolf.vpn.core.ProfileParser
 import ir.onlywolf.vpn.core.ProfileStore
 import ir.onlywolf.vpn.service.WolfVpnService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.InetSocketAddress
+import java.net.Socket
 
 // Neon blue palette matching the OnlyWolfVPN logo.
 private val BgTop = Color(0xFF020617)
@@ -230,6 +235,29 @@ private fun HomeScreen(
     val scope = rememberCoroutineScope()
     var pingResult by remember { mutableStateOf<String?>(null) }
     var pinging by remember { mutableStateOf(false) }
+    // Per-profile server ping (TCP connect time to host:port), shown next to
+    // each profile name. Value null = not tested yet, -1 = unreachable.
+    var profilePings by remember { mutableStateOf<Map<String, Long?>>(emptyMap()) }
+    var pingingProfiles by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    fun pingProfile(profile: Profile) {
+        if (profile.id in pingingProfiles) return
+        pingingProfiles = pingingProfiles + profile.id
+        scope.launch {
+            val ms = tcpPingMs(profile)
+            profilePings = profilePings + (profile.id to ms)
+            pingingProfiles = pingingProfiles - profile.id
+        }
+    }
+
+    fun pingAllProfiles() {
+        profiles.forEach { pingProfile(it) }
+    }
+
+    // Ping every server once when the list first loads / a profile is added.
+    LaunchedEffect(profiles.map { it.id }) {
+        profiles.filter { it.id !in profilePings }.forEach { pingProfile(it) }
+    }
 
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
@@ -359,6 +387,14 @@ private fun HomeScreen(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
             )
+            OutlinedButton(
+                onClick = { pingAllProfiles() },
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Cyan),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.padding(end = 8.dp),
+            ) {
+                Text("تست پینگ همه", fontSize = 12.sp)
+            }
             Box(
                 modifier = Modifier
                     .size(40.dp)
@@ -414,12 +450,42 @@ private fun HomeScreen(
                                 modifier = Modifier.padding(horizontal = 6.dp),
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    profile.name,
-                                    color = Color.White,
-                                    fontSize = 15.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        profile.name,
+                                        color = Color.White,
+                                        fontSize = 15.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    )
+                                    // Server ping next to the name; tap to retest.
+                                    val pingMs = profilePings[profile.id]
+                                    val pingText = when {
+                                        profile.id in pingingProfiles -> "…"
+                                        pingMs == null -> "—"
+                                        pingMs < 0 -> "تایم‌اوت"
+                                        else -> "${pingMs}ms"
+                                    }
+                                    val pingColor = when {
+                                        pingMs == null || profile.id in pingingProfiles ->
+                                            Color(0xFF93C5FD)
+                                        pingMs < 0 -> Red
+                                        pingMs < 200 -> Green
+                                        pingMs < 600 -> Orange
+                                        else -> Red
+                                    }
+                                    Text(
+                                        pingText,
+                                        color = pingColor,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .padding(start = 8.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color(0xFF020617).copy(alpha = 0.55f))
+                                            .clickable { pingProfile(profile) }
+                                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
                                 Text(
                                     profile.protocol.uppercase(),
                                     color = Cyan,
@@ -633,4 +699,29 @@ private fun LogsScreen(onBack: () -> Unit) {
             }
         }
     }
+}
+
+/**
+ * TCP-connect ping to the profile's Xray server (host:port from its outbound
+ * JSON). Returns elapsed ms, or -1 when unreachable / timed out. The app is
+ * excluded from its own TUN, so this measures the direct path to the server.
+ */
+private suspend fun tcpPingMs(profile: Profile): Long = withContext(Dispatchers.IO) {
+    val hostPort = runCatching {
+        val settings = JSONObject(profile.outboundJson).getJSONObject("settings")
+        val server = when {
+            settings.has("vnext") -> settings.getJSONArray("vnext").getJSONObject(0)
+            settings.has("servers") -> settings.getJSONArray("servers").getJSONObject(0)
+            else -> null
+        }
+        if (server == null) null
+        else server.getString("address") to server.getInt("port")
+    }.getOrNull() ?: return@withContext -1L
+    val started = System.nanoTime()
+    runCatching {
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress(hostPort.first, hostPort.second), 3000)
+        }
+        (System.nanoTime() - started) / 1_000_000
+    }.getOrDefault(-1L)
 }
