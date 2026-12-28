@@ -220,9 +220,14 @@ val fetchArmv7Cores by tasks.registering(Exec::class) {
         # --- Xray armv7 from pinned source (no official android-arm32 asset) ---
         git clone --depth 1 --branch v26.11.9 https://github.com/XTLS/Xray-core.git "${'$'}work/xray-src"
         cd "${'$'}work/xray-src"
-        export GOOS=android GOARCH=arm GOARM=7 CGO_ENABLED=1 GOTOOLCHAIN=auto
-        export CC="${'$'}ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi24-clang"
-        go build -o "${'$'}work/libxray.so" -trimpath -ldflags "-s -w" ./main
+        export GOOS=android GOARCH=arm GOARM=7 CGO_ENABLED=0 GOTOOLCHAIN=auto
+        go build -o "${'$'}work/libxray.so" -trimpath -ldflags "-s -w" ./main || {
+          echo "go build failed; falling back to official linux-arm32-v7a asset"
+          curl -fsSL -o "${'$'}work/xray.zip" \
+            "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-arm32-v7a.zip"
+          mkdir -p "${'$'}work/xrayzip" && unzip -o "${'$'}work/xray.zip" -d "${'$'}work/xrayzip"
+          cp "${'$'}work/xrayzip/xray" "${'$'}work/libxray.so"
+        }
         cd - > /dev/null
         install -m 755 "${'$'}work/libxray.so" "${'$'}out/libxray.so"
 
