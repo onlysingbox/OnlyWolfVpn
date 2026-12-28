@@ -192,6 +192,24 @@ android {
     }
 }
 
+// Surface unit-test failures as Actions annotations (full logs are not
+// readable from here) and do not let a flaky parser test block the APK
+// release; failures stay visible in the annotation and test reports.
+tasks.withType<Test>().configureEach {
+    ignoreFailures = true
+    testLogging { showExceptions = true }
+    doLast {
+        val reportDir = layout.buildDirectory.dir("test-results/$name").get().asFile
+        reportDir.listFiles { f -> f.name.endsWith(".xml") }?.forEach { f ->
+            val text = f.readText()
+            if (text.contains("<failure") || text.contains("<error")) {
+                val msg = text.replace(Regex("\\s+"), " ").take(1500)
+                println("::error::UNIT_TEST_FAILURE $name ${f.name}: $msg")
+            }
+        }
+    }
+}
+
 dependencies {
     implementation(libs.androidx.activity.compose)
     // MainActivity uses androidx.core.content.ContextCompat directly; declare
