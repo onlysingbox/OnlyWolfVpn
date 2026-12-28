@@ -198,6 +198,8 @@ private data class Strings(
     val masqueEndpoint: String,
     val wgEndpoint: String,
     val findBest: String,
+    val findBestMasque: String,
+    val findBestWg: String,
     val findBestHint: String,
     val bestEndpoint: String,
     val useBest: String,
@@ -255,7 +257,9 @@ private val FaStrings = Strings(
     masqueEndpoint = "اندپوینت MASQUE (ip:port)",
     wgEndpoint = "اندپوینت WireGuard (ip:port)",
     findBest = "Find Best Endpoint — پیدا کردن بهترین اندپوینت",
-    findBestHint = "همین حالا اسکن ironclad برای پروتکل انتخابی شروع می‌شه؛ پیشرفت اینجا دیده می‌شه و اندپوینت پیدا‌شده خودکار توی فیلد بالا نوشته و ذخیره می‌شه",
+    findBestMasque = "Find Best Endpoint برای MASQUE",
+    findBestWg = "Find Best Endpoint برای WireGuard",
+    findBestHint = "دکمه هر پروتکل جدا اسکن می‌کنه؛ پیشرفت اینجا دیده می‌شه و اندپوینت پیدا‌شده خودکار توی فیلد همان پروتکل نوشته و ذخیره می‌شه",
     bestEndpoint = "بهترین اندپوینت پیدا‌شده",
     useBest = "ثابت کردن این اندپوینت",
     endpointInvalid = "فرمت درست ip:port هست",
@@ -312,7 +316,9 @@ private val EnStrings = Strings(
     masqueEndpoint = "MASQUE endpoint (ip:port)",
     wgEndpoint = "WireGuard endpoint (ip:port)",
     findBest = "Find Best Endpoint",
-    findBestHint = "Starts an ironclad scan now for the selected protocol; progress shows here and the found endpoint is filled into the field above and saved automatically",
+    findBestMasque = "Find Best Endpoint (MASQUE)",
+    findBestWg = "Find Best Endpoint (WireGuard)",
+    findBestHint = "Each protocol button scans separately now; progress shows here and the found endpoint is filled into that protocol field and saved automatically",
     bestEndpoint = "Best endpoint found",
     useBest = "Pin this endpoint",
     endpointInvalid = "Use ip:port format",
@@ -523,7 +529,7 @@ private fun WolfApp() {
                                 bestEndpoint = bestEndpoint,
                                 bestProtocol = bestProtocol,
                                 endpointScan = endpointScan,
-                                onFindBest = {
+                                onFindBest = { proto ->
                                     // Start the scan NOW in the service;
                                     // progress/result stream back via
                                     // WolfVpnService.endpointScan.
@@ -533,7 +539,7 @@ private fun WolfApp() {
                                         action = WolfVpnService.ACTION_FIND_BEST
                                         putExtra(
                                             WolfVpnService.EXTRA_PROTOCOL,
-                                            aetherProtocol,
+                                            proto,
                                         )
                                     }
                                     ContextCompat.startForegroundService(context, intent)
@@ -1116,7 +1122,7 @@ private fun SettingsScreen(
     bestEndpoint: String,
     bestProtocol: String,
     endpointScan: ir.onlywolf.vpn.service.EndpointScanState,
-    onFindBest: () -> Unit,
+    onFindBest: (String) -> Unit,
     onCancelFindBest: () -> Unit,
     onUseBest: () -> Unit,
     splitTunnel: Boolean,
@@ -1335,11 +1341,19 @@ private fun SettingsScreen(
                 }
                 Spacer(Modifier.height(12.dp))
                 Button(
-                    onClick = onFindBest,
+                    onClick = { onFindBest("masque") },
                     enabled = !endpointScan.running,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(strings.findBest)
+                    Text(strings.findBestMasque)
+                }
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = { onFindBest("wg") },
+                    enabled = !endpointScan.running,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(strings.findBestWg)
                 }
                 Text(strings.findBestHint, color = palette.subText, fontSize = 12.sp,
                     modifier = Modifier.padding(top = 6.dp))

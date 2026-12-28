@@ -18,6 +18,7 @@ import android.graphics.drawable.Icon
 import android.util.Base64
 import ir.onlywolf.vpn.core.ConnectionState
 import ir.onlywolf.vpn.core.CoreProcess
+import ir.onlywolf.vpn.core.EndpointParser
 import ir.onlywolf.vpn.core.LogBus
 import ir.onlywolf.vpn.core.LogSource
 import ir.onlywolf.vpn.core.SocksProbe
@@ -165,7 +166,7 @@ class WolfVpnService : VpnService() {
                     if (protocol != "masque" && !identityExists(protocol)) {
                         registerIdentities()
                     }
-                    val logMark = LogBus.lines.value.size
+                    val logBaseline = LogBus.lines.value
                     aether = startAether(
                         protocol,
                         if (rescan) "thorough" else scan,
@@ -200,7 +201,7 @@ class WolfVpnService : VpnService() {
                     // never gets a chance to finish registering.
                     val goolRegistrationFailed = {
                         (protocol == "gool" || protocol == "gool-classic") &&
-                            LogBus.lines.value.drop(logMark).count {
+                            scanLines(logBaseline).count {
                                 it.source == LogSource.AETHER &&
                                     "registration retry" in it.text
                             } >= 3
@@ -566,19 +567,19 @@ class WolfVpnService : VpnService() {
             else -> "masque"
         }
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
-        val scan = "ironclad"
+        val scan = if (protocol == "wg") "thorough" else "ironclad"
         val sni = validSni(prefs.getString("aether_sni", "") ?: "")
         val transport = prefs.getString("aether_transport", "h3")
             ?.takeIf { it in listOf("h2", "h3", "none") } ?: "h3"
         val fragment = prefs.getBoolean("aether_fragment", true)
         _endpointScan.value = EndpointScanState(
             running = true, protocol = protocol,
-            message = "در حال اسکن ${protocolName(protocol)} برای بهترین اندپوینت… (ironclad، ممکن است چند دقیقه طول بکشد)",
+            message = "در حال اسکن ${protocolName(protocol)} برای بهترین اندپوینت… ($scan، ممکن است چند دقیقه طول بکشد)",
         )
         LogBus.log(LogSource.SYSTEM, "Find Best Endpoint: شروع اسکن ${protocolName(protocol)}")
         scanJob = scope.launch {
             val startedAt = System.currentTimeMillis()
-            val logMark = LogBus.lines.value.size
+            val logBaseline = LogBus.lines.value
             try {
                 if (!identityExists(protocol)) {
                     _endpointScan.value = _endpointScan.value.copy(
@@ -588,6 +589,7 @@ class WolfVpnService : VpnService() {
                         LogSource.SYSTEM,
                         "Find Best Endpoint: هویت ${protocolName(protocol)} نیست؛ ثبت‌نام WARP با --fragment",
                     )
+                    registerIdentities()
                 }
                 scanProcess = startAether(
                     protocol, scan, sni, transport, fragment,
@@ -600,7 +602,7 @@ class WolfVpnService : VpnService() {
                 var failReason: String? = null
                 while (System.currentTimeMillis() < deadline) {
                     val elapsed = (System.currentTimeMillis() - startedAt) / 1000
-                    val lastLine = LogBus.lines.value.drop(logMark)
+                    val lastLine = scanLines(logBaseline)
                         .lastOrNull { it.source == LogSource.AETHER }?.text.orEmpty()
                     _endpointScan.value = _endpointScan.value.copy(
                         message = "در حال اسکن ${protocolName(protocol)}… ${elapsed}s" +
@@ -608,14 +610,27 @@ class WolfVpnService : VpnService() {
                     )
                     if (scanProcess?.isAlive != true) {
                         failReason = "Aether متوقف شد: " +
-                            LogBus.lines.value.drop(logMark)
+                            scanLines(logBaseline)
                                 .lastOrNull { it.source == LogSource.AETHER }?.text
                                 .orEmpty().ifBlank { "بدون پیام" }
                         break
                     }
+                    // WireGuard can validate and then go stale before
+                    // an HTTPS probe through SOCKS succeeds; Aether's
+                    // own validated line + chosen edge is proof enough.
+                    val validated = EndpointParser.validatedEndpoint(
+                        scanLines(logBaseline)
+                            .filter { it.source == LogSource.AETHER }
+                            .map { it.text },
+                        protocol,
+                    )
+                    if (validated != null) {
+                        found = validated
+                        break
+                    }
                     val ms = SocksProbe.probe(SCAN_SOCKS_PORT, timeoutMs = 6_000)
                     if (ms != null) {
-                        found = parseEndpoint(protocol, logMark)
+                        found = parseEndpoint(protocol, logBaseline)
                         if (found == null) {
                             failReason = "تونل وصل شد (${ms}ms) ولی اندپوینت از لاگ/کش خوانده نشد؛ لاگ Aether را بفرست"
                         }
@@ -664,36 +679,34 @@ class WolfVpnService : VpnService() {
         }
     }
 
-    /** Endpoint Aether actually used: newest ip:port in its log lines
-     *  since [logMark], else the *-lastconn.toml cache. */
-    private fun parseEndpoint(protocol: String, logMark: Int): String? {
-        val fromLogs = LogBus.lines.value.drop(logMark).asReversed()
-            .firstNotNullOfOrNull { line ->
-                if (line.source != LogSource.AETHER) null
-                else Regex("(\\d{1,3}(\\.\\d{1,3}){3}:\\d{1,5})")
-                    .findAll(line.text).map { it.value }
-                    .firstOrNull { validPeer(it) != null && !it.startsWith("127.") }
-            }
-        if (fromLogs != null) return fromLogs
+    /** Lines added since [baseline] (LogBus caps at 600, so an index
+     *  mark would drift; diff against the baseline snapshot). */
+    private fun scanLines(baseline: List<ir.onlywolf.vpn.core.LogLine>) =
+        LogBus.lines.value.filter { it !in baseline }
+
+    /** Endpoint Aether actually used: validated/chosen edge from its
+     *  log lines since the scan started, else the *-lastconn cache. */
+    private fun parseEndpoint(
+        protocol: String,
+        baseline: List<ir.onlywolf.vpn.core.LogLine>,
+    ): String? {
+        val texts = scanLines(baseline)
+            .filter { it.source == LogSource.AETHER }.map { it.text }
+        EndpointParser.validatedEndpoint(texts, protocol)?.let { return it }
+        EndpointParser.chosenEndpoint(texts)?.let { return it }
         return runCatching {
             File(filesDir, "aether").listFiles()
                 ?.filter { it.name.contains("lastconn") }
                 ?.sortedByDescending { it.lastModified() }
                 ?.firstNotNullOfOrNull { f ->
                     Regex("(\\d{1,3}(\\.\\d{1,3}){3}:\\d{1,5})")
-                        .find(f.readText())?.value?.takeIf { validPeer(it) != null }
+                        .find(f.readText())?.value
+                        ?.let { EndpointParser.validPeer(it) }
                 }
         }.getOrNull()
     }
 
-    private fun validPeer(raw: String): String? {
-        val v = raw.trim()
-        val m = Regex("^(\\d{1,3}(\\.\\d{1,3}){3}):(\\d{1,5})$").matchEntire(v) ?: return null
-        val port = m.groupValues[3].toIntOrNull() ?: return null
-        if (port !in 1..65535) return null
-        if (v.substringBefore(':').split('.').any { (it.toIntOrNull() ?: 999) > 255 }) return null
-        return v
-    }
+    private fun validPeer(raw: String): String? = EndpointParser.validPeer(raw)
 
     /** Record the endpoint Aether actually connected to (from its logs
      *  or *-lastconn.toml cache) so Settings can show/save it. */
