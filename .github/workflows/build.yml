@@ -92,7 +92,7 @@ jobs:
         run: |
           set -euxo pipefail
           gradle :app:testReleaseUnitTest --stacktrace
-                      - name: Decode release keystore (stable signing for in-place upgrades)
+      - name: Decode release keystore (stable signing for in-place upgrades)
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
