@@ -2,6 +2,7 @@ package ir.onlywolf.vpn
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
@@ -41,13 +42,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -61,10 +66,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -84,9 +91,6 @@ import java.net.InetSocketAddress
 import java.net.Socket
 
 // Neon blue palette matching the OnlyWolfVPN logo.
-private val BgTop = Color(0xFF020617)
-private val BgMid = Color(0xFF082F6B)
-private val BgBottom = Color(0xFF0B1E4B)
 private val Cyan = Color(0xFF22D3EE)
 private val Blue = Color(0xFF2563EB)
 private val DeepBlue = Color(0xFF1E3A8A)
@@ -94,18 +98,149 @@ private val Green = Color(0xFF22C55E)
 private val Teal = Color(0xFF14B8A6)
 private val Orange = Color(0xFFF59E0B)
 private val Red = Color(0xFFEF4444)
-private val CardBlue = Color(0xFF0F2A5C)
-private val CardBlueSelected = Color(0xFF155E9C)
 
-private val WolfColorScheme = darkColorScheme(
-    primary = Cyan,
-    onPrimary = Color(0xFF082F49),
-    secondary = Blue,
-    background = BgTop,
-    surface = CardBlue,
-    onSurface = Color.White,
-    error = Red,
+// Pinned core versions (kept in sync with .github/workflows/build.yml).
+private const val AETHER_VERSION = "v2.5.0"
+private const val XRAY_VERSION = "v26.11.9"
+private const val HEV_COMMIT = "b6a06542"
+
+private data class Palette(
+    val bg: List<Color>,
+    val card: Color,
+    val cardSelected: Color,
+    val text: Color,
+    val subText: Color,
+    val chipBg: Color,
+    val barBg: Color,
 )
+
+private val DarkPalette = Palette(
+    bg = listOf(Color(0xFF020617), Color(0xFF082F6B), Color(0xFF0B1E4B), Color(0xFF020617)),
+    card = Color(0xFF0F2A5C),
+    cardSelected = Color(0xFF155E9C),
+    text = Color.White,
+    subText = Color(0xFFBFDBFE),
+    chipBg = Color(0xFF020617).copy(alpha = 0.55f),
+    barBg = Color(0xFF071633),
+)
+
+private val LightPalette = Palette(
+    bg = listOf(Color(0xFFE0F2FE), Color(0xFFBAE6FD), Color(0xFFEFF6FF), Color(0xFFDBEAFE)),
+    card = Color.White,
+    cardSelected = Color(0xFFBFDBFE),
+    text = Color(0xFF0B1E4B),
+    subText = Color(0xFF33507A),
+    chipBg = Color.White.copy(alpha = 0.8f),
+    barBg = Color(0xFFDBEAFE),
+)
+
+private data class Strings(
+    val connectTab: String,
+    val logsTab: String,
+    val settingsTab: String,
+    val profiles: String,
+    val pingAll: String,
+    val addConfig: String,
+    val configLabel: String,
+    val add: String,
+    val cancel: String,
+    val delete: String,
+    val noProfiles: String,
+    val pingTunnel: String,
+    val pinging: String,
+    val timeout: String,
+    val connected: String,
+    val connecting: String,
+    val disconnected: String,
+    val logs: String,
+    val clear: String,
+    val all: String,
+    val theme: String,
+    val dark: String,
+    val light: String,
+    val language: String,
+    val versions: String,
+    val appVersion: String,
+    val aetherVersion: String,
+    val xrayVersion: String,
+    val hevVersion: String,
+)
+
+private val FaStrings = Strings(
+    connectTab = "اتصال",
+    logsTab = "لاگ",
+    settingsTab = "تنظیمات",
+    profiles = "پروفایل‌ها",
+    pingAll = "تست پینگ همه",
+    addConfig = "افزودن کانفیگ",
+    configLabel = "کانفیگ VLESS / VMess / Trojan / Shadowsocks",
+    add = "افزودن",
+    cancel = "انصراف",
+    delete = "حذف",
+    noProfiles = "هنوز پروفایلی نیست؛ با دکمه + کانفیگ Xray رو اضافه کن",
+    pingTunnel = "تست پینگ داخل تونل",
+    pinging = "در حال تست پینگ…",
+    timeout = "تایم‌اوت",
+    connected = "متصل",
+    connecting = "در حال اتصال…",
+    disconnected = "قطع",
+    logs = "لاگ‌ها",
+    clear = "پاک‌کردن",
+    all = "همه",
+    theme = "تم برنامه",
+    dark = "تیره",
+    light = "روشن",
+    language = "زبان",
+    versions = "نسخه‌ها",
+    appVersion = "نسخه برنامه",
+    aetherVersion = "نسخه Aether",
+    xrayVersion = "نسخه Xray",
+    hevVersion = "نسخه hev-socks5-tunnel",
+)
+
+private val EnStrings = Strings(
+    connectTab = "Connection",
+    logsTab = "Logs",
+    settingsTab = "Settings",
+    profiles = "Profiles",
+    pingAll = "Ping all",
+    addConfig = "Add config",
+    configLabel = "VLESS / VMess / Trojan / Shadowsocks config",
+    add = "Add",
+    cancel = "Cancel",
+    delete = "Delete",
+    noProfiles = "No profiles yet; tap + to add an Xray config",
+    pingTunnel = "In-tunnel ping test",
+    pinging = "Pinging…",
+    timeout = "Timeout",
+    connected = "Connected",
+    connecting = "Connecting…",
+    disconnected = "Disconnected",
+    logs = "Logs",
+    clear = "Clear",
+    all = "All",
+    theme = "App theme",
+    dark = "Dark",
+    light = "Light",
+    language = "Language",
+    versions = "Versions",
+    appVersion = "App version",
+    aetherVersion = "Aether version",
+    xrayVersion = "Xray version",
+    hevVersion = "hev-socks5-tunnel version",
+)
+
+private fun stateLabel(state: ConnectionState, fa: Boolean): String = when (state) {
+    ConnectionState.Idle -> if (fa) "قطع" else "Disconnected"
+    ConnectionState.StartingAether -> if (fa) "در حال اتصال Aether…" else "Connecting Aether…"
+    ConnectionState.StartingXray -> if (fa) "در حال اتصال Xray…" else "Connecting Xray…"
+    ConnectionState.StartingTun -> if (fa) "در حال فعال‌کردن TUN…" else "Activating TUN…"
+    ConnectionState.Connected -> if (fa) "متصل" else "Connected"
+    is ConnectionState.KillSwitch ->
+        if (fa) "Kill switch فعال — ترافیک بلاک شده" else "Kill switch active — traffic blocked"
+    is ConnectionState.Error ->
+        if (fa) "خطا در مرحله ${state.stage}" else "Error at stage ${state.stage}"
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -116,25 +251,27 @@ class MainActivity : ComponentActivity() {
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
-        setContent {
-            MaterialTheme(colorScheme = WolfColorScheme) {
-                Surface(modifier = Modifier.fillMaxSize(), color = BgTop) {
-                    WolfApp()
-                }
-            }
-        }
+        setContent { WolfApp() }
     }
 }
 
 @Composable
 private fun WolfApp() {
     val context = LocalContext.current
+    val prefs = remember {
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    }
+    var dark by remember { mutableStateOf(prefs.getBoolean("dark", true)) }
+    var fa by remember { mutableStateOf(prefs.getString("lang", "fa") != "en") }
+    val palette = if (dark) DarkPalette else LightPalette
+    val strings = if (fa) FaStrings else EnStrings
+
     val store = remember { ProfileStore(context.applicationContext) }
     val profiles by store.profiles.collectAsState(initial = emptyList())
     val selectedId by store.selectedId.collectAsState(initial = null)
     val state by WolfVpnService.state.collectAsState()
     val scope = rememberCoroutineScope()
-    var showLogs by remember { mutableStateOf(false) }
+    var tab by remember { mutableIntStateOf(0) }
     var showAddDialog by remember { mutableStateOf(false) }
 
     fun startVpn(profile: Profile) {
@@ -159,54 +296,94 @@ private fun WolfApp() {
 
     val selectedProfile = profiles.firstOrNull { it.id == selectedId }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(listOf(BgTop, BgMid, BgBottom, BgTop))
-            ),
-    ) {
-        if (showLogs) {
-            LogsScreen(onBack = { showLogs = false })
+    MaterialTheme(
+        colorScheme = if (dark) {
+            darkColorScheme(primary = Cyan, background = palette.bg.first(), surface = palette.card)
         } else {
-            HomeScreen(
-                state = state,
-                profiles = profiles,
-                selectedId = selectedId,
-                onConnectClick = {
-                    when {
-                        state.isUp || state.isBusy -> {
-                            val intent = Intent(context, WolfVpnService::class.java).apply {
-                                action = WolfVpnService.ACTION_DISCONNECT
-                            }
-                            context.startService(intent)
-                        }
-                        selectedProfile == null -> showAddDialog = true
-                        else -> {
-                            val prepare = VpnService.prepare(context)
-                            if (prepare != null) {
-                                vpnPermissionLauncher.launch(prepare)
-                            } else {
-                                startVpn(selectedProfile)
-                            }
+            lightColorScheme(primary = Blue, background = palette.bg.first(), surface = palette.card)
+        },
+    ) {
+        CompositionLocalProvider(
+            LocalLayoutDirection provides if (fa) LayoutDirection.Rtl else LayoutDirection.Ltr,
+        ) {
+            Surface(modifier = Modifier.fillMaxSize(), color = palette.bg.first()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Brush.verticalGradient(palette.bg)),
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        when (tab) {
+                            0 -> HomeScreen(
+                                palette = palette,
+                                strings = strings,
+                                fa = fa,
+                                state = state,
+                                profiles = profiles,
+                                selectedId = selectedId,
+                                onConnectClick = {
+                                    when {
+                                        state.isUp || state.isBusy -> {
+                                            val intent = Intent(
+                                                context, WolfVpnService::class.java
+                                            ).apply {
+                                                action = WolfVpnService.ACTION_DISCONNECT
+                                            }
+                                            context.startService(intent)
+                                        }
+                                        selectedProfile == null -> showAddDialog = true
+                                        else -> {
+                                            val prepare = VpnService.prepare(context)
+                                            if (prepare != null) {
+                                                vpnPermissionLauncher.launch(prepare)
+                                            } else {
+                                                startVpn(selectedProfile)
+                                            }
+                                        }
+                                    }
+                                },
+                                onAddClick = { showAddDialog = true },
+                                onSelect = { scope.launch { store.select(it) } },
+                                onDelete = { id ->
+                                    scope.launch {
+                                        store.saveAll(profiles.filterNot { it.id == id })
+                                        if (selectedId == id) store.select(null)
+                                    }
+                                },
+                            )
+                            1 -> LogsScreen(palette = palette, strings = strings)
+                            else -> SettingsScreen(
+                                palette = palette,
+                                strings = strings,
+                                dark = dark,
+                                fa = fa,
+                                onDarkChange = {
+                                    dark = it
+                                    prefs.edit().putBoolean("dark", it).apply()
+                                },
+                                onFaChange = {
+                                    fa = it
+                                    prefs.edit().putString("lang", if (it) "fa" else "en").apply()
+                                },
+                            )
                         }
                     }
-                },
-                onAddClick = { showAddDialog = true },
-                onSelect = { scope.launch { store.select(it) } },
-                onDelete = { id ->
-                    scope.launch {
-                        store.saveAll(profiles.filterNot { it.id == id })
-                        if (selectedId == id) store.select(null)
-                    }
-                },
-                onLogsClick = { showLogs = true },
-            )
+                    BottomBar(
+                        palette = palette,
+                        strings = strings,
+                        tab = tab,
+                        onTab = { tab = it },
+                    )
+                }
+            }
         }
     }
 
     if (showAddDialog) {
         AddProfileDialog(
+            palette = palette,
+            strings = strings,
+            fa = fa,
             onDismiss = { showAddDialog = false },
             onAdd = { link ->
                 runCatching { ProfileParser.parse(link) }.map { profile ->
@@ -222,8 +399,54 @@ private fun WolfApp() {
     }
 }
 
+/** Bottom tabs, always left-to-right: Connection, Logs, Settings. */
+@Composable
+private fun BottomBar(
+    palette: Palette,
+    strings: Strings,
+    tab: Int,
+    onTab: (Int) -> Unit,
+) {
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.barBg)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val labels = listOf(strings.connectTab, strings.logsTab, strings.settingsTab)
+            labels.forEachIndexed { index, label ->
+                val selected = tab == index
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            if (selected) Brush.linearGradient(listOf(Cyan, Blue))
+                            else Brush.linearGradient(listOf(palette.card, palette.card))
+                        )
+                        .clickable { onTab(index) }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        color = if (selected) Color.White else palette.subText,
+                        fontSize = 14.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun HomeScreen(
+    palette: Palette,
+    strings: Strings,
+    fa: Boolean,
     state: ConnectionState,
     profiles: List<Profile>,
     selectedId: String?,
@@ -231,13 +454,10 @@ private fun HomeScreen(
     onAddClick: () -> Unit,
     onSelect: (String) -> Unit,
     onDelete: (String) -> Unit,
-    onLogsClick: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var pingResult by remember { mutableStateOf<String?>(null) }
     var pinging by remember { mutableStateOf(false) }
-    // Per-profile server ping (TCP connect time to host:port), shown next to
-    // each profile name. Value null = not tested yet, -1 = unreachable.
     var profilePings by remember { mutableStateOf<Map<String, Long?>>(emptyMap()) }
     var pingingProfiles by remember { mutableStateOf<Set<String>>(emptySet()) }
 
@@ -251,11 +471,6 @@ private fun HomeScreen(
         }
     }
 
-    fun pingAllProfiles() {
-        profiles.forEach { pingProfile(it) }
-    }
-
-    // Ping every server once when the list first loads / a profile is added.
     LaunchedEffect(profiles.map { it.id }) {
         profiles.filter { it.id !in profilePings }.forEach { pingProfile(it) }
     }
@@ -264,7 +479,7 @@ private fun HomeScreen(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // Header: logo top-left, title center, logs button top-right.
+        // Header: logo top-left, title center.
         Box(modifier = Modifier.fillMaxWidth().height(64.dp)) {
             Image(
                 painter = painterResource(R.drawable.logo),
@@ -278,73 +493,46 @@ private fun HomeScreen(
             )
             Text(
                 "OnlyWolfVPN",
-                color = Color.White,
+                color = palette.text,
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.align(Alignment.Center),
             )
-            Button(
-                onClick = onLogsClick,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = DeepBlue,
-                    contentColor = Cyan,
-                ),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.align(AbsoluteAlignment.TopRight),
-            ) {
-                Text("لاگ‌ها", fontSize = 13.sp)
-            }
         }
 
         Spacer(Modifier.height(18.dp))
 
-        ConnectButton(state = state, onClick = onConnectClick)
+        ConnectButton(state = state, fa = fa, onClick = onConnectClick)
 
         Spacer(Modifier.height(12.dp))
 
-        // Aether / Xray status under the round button, small font.
         val aetherDone = state is ConnectionState.StartingXray ||
             state is ConnectionState.StartingTun || state.isUp
         val xrayDone = state is ConnectionState.StartingTun || state.isUp
         Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-            StageStatus(
-                label = "Aether",
-                active = state is ConnectionState.StartingAether,
-                done = aetherDone,
-            )
-            StageStatus(
-                label = "Xray",
-                active = state is ConnectionState.StartingXray,
-                done = xrayDone,
-            )
-            StageStatus(
-                label = "TUN",
-                active = state is ConnectionState.StartingTun,
-                done = state is ConnectionState.Connected,
-            )
+            StageStatus(strings, "Aether", state is ConnectionState.StartingAether, aetherDone)
+            StageStatus(strings, "Xray", state is ConnectionState.StartingXray, xrayDone)
+            StageStatus(strings, "TUN", state is ConnectionState.StartingTun,
+                state is ConnectionState.Connected)
         }
         Text(
-            state.labelFa,
+            stateLabel(state, fa),
             color = when {
                 state is ConnectionState.Connected -> Green
                 state is ConnectionState.KillSwitch || state is ConnectionState.Error -> Red
                 state.isBusy -> Orange
-                else -> Color(0xFFBFDBFE)
+                else -> palette.subText
             },
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 6.dp),
         )
         if (state is ConnectionState.Error) {
-            Text(
-                state.message,
-                color = Red,
-                fontSize = 12.sp,
-                textAlign = TextAlign.Center,
-            )
+            Text(state.message, color = Red, fontSize = 12.sp, textAlign = TextAlign.Center)
         }
         if (state is ConnectionState.KillSwitch) {
             Text(
-                "${state.reason} — اینترنت مستقیم وصل نشده؛ ترافیک بلاک است.",
+                if (fa) "${state.reason} — اینترنت مستقیم وصل نشده؛ ترافیک بلاک است."
+                else "${state.reason} — direct internet is not connected; traffic is blocked.",
                 color = Red,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center,
@@ -359,8 +547,12 @@ private fun HomeScreen(
                 pingResult = null
                 scope.launch {
                     val ms = WolfVpnService.pingThroughTunnel()
-                    pingResult = if (ms != null) "پینگ داخل تونل: ${ms}ms"
-                        else "پینگ ناموفق (تونل وصل نیست؟)"
+                    pingResult = when {
+                        ms != null && fa -> "پینگ داخل تونل: ${ms}ms"
+                        ms != null -> "In-tunnel ping: ${ms}ms"
+                        fa -> "پینگ ناموفق (تونل وصل نیست؟)"
+                        else -> "Ping failed (tunnel not connected?)"
+                    }
                     pinging = false
                 }
             },
@@ -368,33 +560,30 @@ private fun HomeScreen(
             colors = ButtonDefaults.outlinedButtonColors(contentColor = Cyan),
             shape = RoundedCornerShape(12.dp),
         ) {
-            Text(if (pinging) "در حال تست پینگ…" else "تست پینگ داخل تونل", fontSize = 13.sp)
+            Text(if (pinging) strings.pinging else strings.pingTunnel, fontSize = 13.sp)
         }
-        pingResult?.let {
-            Text(it, color = Color(0xFFBFDBFE), fontSize = 12.sp)
-        }
+        pingResult?.let { Text(it, color = palette.subText, fontSize = 12.sp) }
 
         Spacer(Modifier.height(16.dp))
 
-        // Profiles under the connect button, with a + add button.
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "پروفایل‌ها",
-                color = Color.White,
+                strings.profiles,
+                color = palette.text,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
             )
             OutlinedButton(
-                onClick = { pingAllProfiles() },
+                onClick = { profiles.forEach { pingProfile(it) } },
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Cyan),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.padding(end = 8.dp),
             ) {
-                Text("تست پینگ همه", fontSize = 12.sp)
+                Text(strings.pingAll, fontSize = 12.sp)
             }
             Box(
                 modifier = Modifier
@@ -413,8 +602,8 @@ private fun HomeScreen(
 
         if (profiles.isEmpty()) {
             Text(
-                "هنوز پروفایلی نیست؛ با دکمه + کانفیگ Xray رو اضافه کن",
-                color = Color(0xFFBFDBFE),
+                strings.noProfiles,
+                color = palette.subText,
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(top = 12.dp),
@@ -437,7 +626,7 @@ private fun HomeScreen(
                             ),
                         shape = RoundedCornerShape(14.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = if (selected) CardBlueSelected else CardBlue,
+                            containerColor = if (selected) palette.cardSelected else palette.card,
                         ),
                     ) {
                         Row(
@@ -446,7 +635,7 @@ private fun HomeScreen(
                         ) {
                             Text(
                                 if (selected) "✓" else "○",
-                                color = if (selected) Cyan else Color(0xFF93C5FD),
+                                color = if (selected) Cyan else palette.subText,
                                 fontSize = 18.sp,
                                 modifier = Modifier.padding(horizontal = 6.dp),
                             )
@@ -454,22 +643,25 @@ private fun HomeScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         profile.name,
-                                        color = Color.White,
+                                        color = palette.text,
                                         fontSize = 15.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                        fontWeight = if (selected) {
+                                            FontWeight.Bold
+                                        } else {
+                                            FontWeight.Normal
+                                        },
                                     )
-                                    // Server ping next to the name; tap to retest.
                                     val pingMs = profilePings[profile.id]
                                     val pingValue = pingMs ?: -2L
                                     val pingText = when {
                                         profile.id in pingingProfiles -> "…"
                                         pingMs == null -> "—"
-                                        pingValue < 0 -> "تایم‌اوت"
+                                        pingValue < 0 -> strings.timeout
                                         else -> "${pingMs}ms"
                                     }
                                     val pingColor = when {
                                         pingMs == null || profile.id in pingingProfiles ->
-                                            Color(0xFF93C5FD)
+                                            palette.subText
                                         pingValue < 0 -> Red
                                         pingValue < 200 -> Green
                                         pingValue < 600 -> Orange
@@ -483,7 +675,7 @@ private fun HomeScreen(
                                         modifier = Modifier
                                             .padding(start = 8.dp)
                                             .clip(RoundedCornerShape(8.dp))
-                                            .background(Color(0xFF020617).copy(alpha = 0.55f))
+                                            .background(palette.chipBg)
                                             .clickable { pingProfile(profile) }
                                             .padding(horizontal = 8.dp, vertical = 3.dp),
                                     )
@@ -502,7 +694,7 @@ private fun HomeScreen(
                                 ),
                                 shape = RoundedCornerShape(10.dp),
                             ) {
-                                Text("حذف", fontSize = 13.sp)
+                                Text(strings.delete, fontSize = 13.sp)
                             }
                         }
                     }
@@ -513,7 +705,7 @@ private fun HomeScreen(
 }
 
 @Composable
-private fun ConnectButton(state: ConnectionState, onClick: () -> Unit) {
+private fun ConnectButton(state: ConnectionState, fa: Boolean, onClick: () -> Unit) {
     val colors = when {
         state is ConnectionState.Connected -> listOf(Teal, Green)
         state is ConnectionState.KillSwitch -> listOf(Red, Orange)
@@ -537,14 +729,9 @@ private fun ConnectButton(state: ConnectionState, onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(mainText, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
             Text(
-                mainText,
-                color = Color.White,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                state.labelFa,
+                stateLabel(state, fa),
                 color = Color.White.copy(alpha = 0.9f),
                 fontSize = 12.sp,
             )
@@ -553,16 +740,16 @@ private fun ConnectButton(state: ConnectionState, onClick: () -> Unit) {
 }
 
 @Composable
-private fun StageStatus(label: String, active: Boolean, done: Boolean) {
+private fun StageStatus(strings: Strings, label: String, active: Boolean, done: Boolean) {
     val color = when {
         done -> Green
         active -> Orange
         else -> Color(0xFF64748B)
     }
-    val statusFa = when {
-        done -> "متصل"
-        active -> "در حال اتصال…"
-        else -> "قطع"
+    val status = when {
+        done -> strings.connected
+        active -> strings.connecting
+        else -> strings.disconnected
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
@@ -571,16 +758,155 @@ private fun StageStatus(label: String, active: Boolean, done: Boolean) {
                 .clip(CircleShape)
                 .background(color),
         )
+        Text(" $label: $status", color = color, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun SettingsScreen(
+    palette: Palette,
+    strings: Strings,
+    dark: Boolean,
+    fa: Boolean,
+    onDarkChange: (Boolean) -> Unit,
+    onFaChange: (Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    val appVersion = remember {
+        runCatching {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION") info.versionCode.toLong()
+            }
+            "${info.versionName} ($code)"
+        }.getOrDefault("?")
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Image(
+                painter = painterResource(R.drawable.logo),
+                contentDescription = "OnlyWolfVPN",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(1.dp, Cyan.copy(alpha = 0.7f), RoundedCornerShape(12.dp)),
+            )
+            Text(
+                strings.settingsTab,
+                color = palette.text,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(start = 12.dp),
+            )
+        }
+
+        SettingsCard(palette) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(strings.theme, color = palette.text, fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold)
+                    Text(
+                        if (dark) strings.dark else strings.light,
+                        color = palette.subText,
+                        fontSize = 13.sp,
+                    )
+                }
+                Text(strings.light, color = palette.subText, fontSize = 13.sp)
+                Switch(
+                    checked = dark,
+                    onCheckedChange = onDarkChange,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                )
+                Text(strings.dark, color = palette.subText, fontSize = 13.sp)
+            }
+        }
+
+        SettingsCard(palette) {
+            Column {
+                Text(strings.language, color = palette.text, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip(palette, "فارسی", fa) { onFaChange(true) }
+                    ChoiceChip(palette, "English", !fa) { onFaChange(false) }
+                }
+            }
+        }
+
+        SettingsCard(palette) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(strings.versions, color = palette.text, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold)
+                VersionRow(palette, strings.appVersion, appVersion)
+                VersionRow(palette, strings.aetherVersion, AETHER_VERSION)
+                VersionRow(palette, strings.xrayVersion, XRAY_VERSION)
+                VersionRow(palette, strings.hevVersion, HEV_COMMIT)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCard(palette: Palette, content: @Composable () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = palette.card),
+    ) {
+        Box(modifier = Modifier.padding(16.dp)) { content() }
+    }
+}
+
+@Composable
+private fun ChoiceChip(
+    palette: Palette,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                if (selected) Brush.linearGradient(listOf(Cyan, Blue))
+                else Brush.linearGradient(listOf(palette.chipBg, palette.chipBg))
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
         Text(
-            " $label: $statusFa",
-            color = color,
-            fontSize = 12.sp,
+            label,
+            color = if (selected) Color.White else palette.subText,
+            fontSize = 14.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
         )
     }
 }
 
 @Composable
+private fun VersionRow(palette: Palette, label: String, value: String) {
+    Row(modifier = Modifier.fillMaxWidth()) {
+        Text(label, color = palette.subText, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        Text(value, color = Cyan, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
 private fun AddProfileDialog(
+    palette: Palette,
+    strings: Strings,
+    fa: Boolean,
     onDismiss: () -> Unit,
     onAdd: (String) -> Result<Unit>,
 ) {
@@ -588,27 +914,23 @@ private fun AddProfileDialog(
     var error by remember { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = CardBlue,
+        containerColor = palette.card,
         title = {
-            Text("افزودن کانفیگ", color = Color.White, fontWeight = FontWeight.Bold)
+            Text(strings.addConfig, color = palette.text, fontWeight = FontWeight.Bold)
         },
         text = {
             Column {
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it },
-                    label = { Text("کانفیگ VLESS / VMess / Trojan / Shadowsocks") },
+                    label = { Text(strings.configLabel) },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 3,
                     maxLines = 5,
                 )
                 error?.let {
-                    Text(
-                        it,
-                        color = Red,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
+                    Text(it, color = Red, fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 6.dp))
                 }
             }
         },
@@ -617,7 +939,11 @@ private fun AddProfileDialog(
                 onClick = {
                     val result = onAdd(input.trim())
                     if (result.isFailure) {
-                        error = "کانفیگ معتبر نیست: ${result.exceptionOrNull()?.message}"
+                        error = if (fa) {
+                            "کانفیگ معتبر نیست: ${result.exceptionOrNull()?.message}"
+                        } else {
+                            "Invalid config: ${result.exceptionOrNull()?.message}"
+                        }
                     }
                 },
                 enabled = input.isNotBlank(),
@@ -625,18 +951,16 @@ private fun AddProfileDialog(
                     containerColor = Blue,
                     contentColor = Color.White,
                 ),
-            ) { Text("افزودن") }
+            ) { Text(strings.add) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("انصراف", color = Cyan)
-            }
+            TextButton(onClick = onDismiss) { Text(strings.cancel, color = Cyan) }
         },
     )
 }
 
 @Composable
-private fun LogsScreen(onBack: () -> Unit) {
+private fun LogsScreen(palette: Palette, strings: Strings) {
     val lines by LogBus.lines.collectAsState()
     var filter by remember { mutableStateOf<LogSource?>(null) }
     val shown = if (filter == null) lines else lines.filter { it.source == filter }
@@ -645,31 +969,20 @@ private fun LogsScreen(onBack: () -> Unit) {
         if (shown.isNotEmpty()) listState.animateScrollToItem(shown.lastIndex)
     }
     Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Button(
-                onClick = onBack,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = DeepBlue,
-                    contentColor = Cyan,
-                ),
-                shape = RoundedCornerShape(12.dp),
-            ) { Text("بازگشت") }
-            Text(
-                "لاگ‌ها",
-                color = Color.White,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(start = 12.dp),
-            )
-        }
+        Text(
+            strings.logs,
+            color = palette.text,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+        )
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FilterChip(
                 selected = filter == null,
                 onClick = { filter = null },
-                label = { Text("همه") },
+                label = { Text(strings.all) },
                 colors = FilterChipDefaults.filterChipColors(
-                    labelColor = Color.White,
+                    labelColor = palette.text,
                     selectedContainerColor = Blue,
                     selectedLabelColor = Color.White,
                 ),
@@ -680,21 +993,21 @@ private fun LogsScreen(onBack: () -> Unit) {
                     onClick = { filter = source },
                     label = { Text(source.label) },
                     colors = FilterChipDefaults.filterChipColors(
-                        labelColor = Color.White,
+                        labelColor = palette.text,
                         selectedContainerColor = Blue,
                         selectedLabelColor = Color.White,
                     ),
                 )
             }
             TextButton(onClick = { LogBus.clear() }) {
-                Text("پاک‌کردن", color = Cyan)
+                Text(strings.clear, color = Cyan)
             }
         }
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
             items(shown) { line ->
                 Text(
                     "${line.time} [${line.source.label}] ${line.text}",
-                    color = Color(0xFFE0F2FE),
+                    color = palette.text,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
                 )
