@@ -1,4 +1,3 @@
-import java.io.ByteArrayOutputStream
 import java.util.Base64
 
 // Surface the real build failure as an Actions annotation (full logs are
@@ -323,46 +322,6 @@ val fetchPsiphonEntries by tasks.registering(Exec::class) {
 }
 tasks.named("preBuild") { dependsOn(fetchPsiphonEntries) }
 
-
-// Diagnose: run kotlinc directly so compiler errors surface as annotations.
-val diagnoseCp by configurations.creating
-dependencies { diagnoseCp("org.jetbrains.kotlin:kotlin-compiler-embeddable:2.3.0")
-    diagnoseCp("org.jetbrains.kotlin:kotlin-compose-compiler-plugin-embeddable:2.3.0")
-    diagnoseCp("org.jetbrains.kotlin:kotlin-stdlib:2.3.0") }
-val diagnoseKotlin by tasks.registering(Exec::class) {
-    val out = ByteArrayOutputStream()
-    standardOutput = out
-    errorOutput = out
-    isIgnoreExitValue = true
-    doFirst {
-        val cp = configurations.getByName("releaseCompileClasspath").incoming
-            .artifactView { attributes { attribute(
-                org.gradle.api.attributes.Attribute.of("artifactType", String::class.java),
-                "android-classes-jar") } }.files.files +
-            configurations.getByName("releaseCompileClasspath").files.filter { it.extension == "jar" }
-        val androidJar = File(android.sdkDirectory, "platforms/android-35/android.jar")
-        val diagFiles = configurations.getByName("diagnoseCp").files
-        val composePlugin = diagFiles.firstOrNull { it.name.contains("compose-compiler") }
-        val sources = fileTree("src/main/java") { include("**/*.kt") }.files
-        val args = mutableListOf(
-            "java", "-cp", diagFiles.joinToString(":") { it.absolutePath },
-            "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
-            "-classpath", (cp + androidJar).joinToString(":") { it.absolutePath },
-            "-d", "/tmp/diag-out", "-jvm-target", "17", "-no-stdlib", "-no-reflect", "-Xskip-metadata-version-check",
-        )
-        if (composePlugin != null) args += listOf("-Xplugin=${composePlugin.absolutePath}")
-        args += sources.map { it.absolutePath }
-        commandLine(args)
-    }
-    doLast {
-        val lines = out.toString().lines().filter { !it.trimStart().startsWith("at ") }.filter {
-            it.contains("Caused") || it.contains("error:") || it.contains("Exception") ||
-            it.contains("attachment") || it.contains("While analysing") || it.contains("Duplicate") && !it.contains("unresolved reference 'R'")
-        }
-        println("::error::DIAG_LOG " + lines.joinToString(" || ").take(3500))
-    }
-}
-tasks.matching { it.name == "compileReleaseKotlin" }.configureEach { dependsOn(diagnoseKotlin) }
 
 configurations.all {
     resolutionStrategy {
