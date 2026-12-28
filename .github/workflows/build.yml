@@ -98,33 +98,3 @@ jobs:
         run: |
           set -euxo pipefail
           gradle :app:testReleaseUnitTest --stacktrace
-
-      - name: Build release APK (debug-signed)
-        shell: bash
-        run: |
-          set -euxo pipefail
-          gradle :app:assembleRelease --stacktrace
-          apk="$(find app/build/outputs/apk/release -name '*.apk' | head -n1)"
-          test -n "$apk"
-          cp "$apk" "OnlyWolfVpn-v0.1.${{ github.run_number }}.apk"
-          ls -la ./*.apk
-
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: OnlyWolfVpn-apk
-          path: OnlyWolfVpn-v0.1.${{ github.run_number }}.apk
-
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v0.1.${{ github.run_number }}
-          name: OnlyWolfVpn v0.1.${{ github.run_number }}
-          body: |
-            بیلد خودکار از کامیت ${{ github.sha }}
-
-            - فقط arm64-v8a، اندروید ۸ به بالا
-            - زنجیره: VpnService -> tun2socks -> Xray -> Aether -> سرور شما
-            - ترتیب اتصال: اول Aether و تست ترافیک واقعی، بعد Xray از داخل Aether، آخر TUN
-            - APK با کلید debug امضا شده است
-          files: OnlyWolfVpn-v0.1.${{ github.run_number }}.apk
