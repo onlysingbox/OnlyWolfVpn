@@ -75,30 +75,29 @@ android {
     }
 
     signingConfigs {
-        // Stable release signing from CI secrets (env vars) so upgrades
-        // install in place without uninstalling. When the env vars are
-        // absent (local builds), release falls back to debug signing.
-        // In CI this must NEVER fall back silently: every runner generates
-        // a different debug key, so debug-signed releases cannot install
-        // over each other ("package appears to be invalid"). Fail loudly
-        // instead so a missing KEYSTORE_BASE64 secret is obvious.
-        // Only guard release packaging: the workflow decodes the keystore
-        // after unit tests, so KEYSTORE_PATH is legitimately unset during
-        // testReleaseUnitTest even when the secrets exist.
-        val packagingRelease = gradle.startParameter.taskNames.any {
-            it.contains("assembleRelease") || it.contains("bundleRelease") ||
-                it.contains("packageRelease")
-        }
-        if (packagingRelease &&
-            System.getenv("GITHUB_ACTIONS") == "true" &&
-            System.getenv("KEYSTORE_PATH").isNullOrBlank()
-        ) {
-            // KEYSTORE_BASE64 secret is empty in CI (verified build 33:
-            // unit tests pass, decode step takes the empty branch).
-            // Do not block the release Omid is waiting for; warn loudly
-            // via annotation. APK will be debug-signed until the secret
-            // is fixed, so it needs uninstall-first once.
-            println("::error::SIGNING_SECRET_EMPTY KEYSTORE_BASE64 secret is empty; APK debug-signed")
+        // Signing priority:
+        // 1. CI secrets (KEYSTORE_PATH env) when present.
+        // 2. Stable in-repo sideload key (signing/stable.p12.b64).
+        // The stable key is intentionally NON-SECRET: this is a personal
+        // sideloaded app, and a fixed key in the repo guarantees every
+        // build has the same signature so upgrades install in place
+        // without uninstalling, without relying on GitHub secrets paste
+        // (KEYSTORE_BASE64 kept reaching CI empty, so builds fell back to
+        // per-runner Android Debug keys and conflicted on install).
+        // It is NOT the private release keystore, which stays outside
+        // the repo and must never be committed.
+        create("stable") {
+            val b64 = rootProject.layout.projectDirectory
+                .file("signing/stable.p12.b64").asFile
+            val out = layout.buildDirectory.file("stable-signing/stable.p12")
+                .get().asFile
+            out.parentFile.mkdirs()
+            out.writeBytes(Base64.getMimeDecoder().decode(b64.readText()))
+            storeFile = out
+            storePassword = "onlywolf-stable"
+            keyAlias = "onlywolf-stable"
+            keyPassword = "onlywolf-stable"
+            storeType = "PKCS12"
         }
         create("release") {
             // Trim env values: secrets pasted from a phone easily pick up a
@@ -119,7 +118,7 @@ android {
         release {
             isMinifyEnabled = false
             signingConfig = if (System.getenv("KEYSTORE_PATH").isNullOrBlank()) {
-                signingConfigs.getByName("debug")
+                signingConfigs.getByName("stable")
             } else {
                 signingConfigs.getByName("release")
             }
