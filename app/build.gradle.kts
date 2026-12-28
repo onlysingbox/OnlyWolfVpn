@@ -197,6 +197,8 @@ val fetchArmv7Cores by tasks.registering(Exec::class) {
     commandLine(
         "bash", "-c", """
         set -euxo pipefail
+        exec > >(tee /tmp/armv7-cores.log) 2>&1
+        trap 'echo "::error::ARMV7_CORES_FAILED $(tail -c 1400 /tmp/armv7-cores.log | tr "\n" " ")"' ERR
         out="app/src/main/jniLibs/armeabi-v7a"
         mkdir -p "${'$'}out"
         work="${'$'}(mktemp -d)"
