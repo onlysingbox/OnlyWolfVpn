@@ -179,16 +179,10 @@ fun OutputScreen(
                 Spacer(Modifier.height(10.dp))
                 val countries = listOf(
                     "" to if (fa) "سریع‌ترین (خودکار)" else "Fastest (auto)",
-                    "AT" to "Austria", "BE" to "Belgium", "BG" to "Bulgaria",
-                    "CA" to "Canada", "CH" to "Switzerland", "CZ" to "Czechia",
-                    "DE" to "Germany", "DK" to "Denmark", "EE" to "Estonia",
-                    "ES" to "Spain", "FI" to "Finland", "FR" to "France",
-                    "GB" to "United Kingdom", "HU" to "Hungary", "IE" to "Ireland",
-                    "IN" to "India", "IT" to "Italy", "JP" to "Japan",
-                    "LV" to "Latvia", "NL" to "Netherlands", "NO" to "Norway",
-                    "PL" to "Poland", "RO" to "Romania", "RS" to "Serbia",
-                    "SE" to "Sweden", "SG" to "Singapore", "SK" to "Slovakia",
-                    "UA" to "Ukraine", "US" to "United States",
+                    "US" to "United States (آمریکا)", "DE" to "Germany",
+                    "NL" to "Netherlands", "GB" to "United Kingdom",
+                    "FR" to "France", "CA" to "Canada", "CH" to "Switzerland",
+                    "SE" to "Sweden", "SG" to "Singapore",
                 )
                 countries.chunked(3).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -220,13 +214,10 @@ fun OutputScreen(
                 Spacer(Modifier.height(10.dp))
                 val torCountries = listOf(
                     "" to if (fa) "خودکار" else "Auto",
-                    "de" to "Germany", "nl" to "Netherlands", "fr" to "France",
-                    "gb" to "United Kingdom", "us" to "United States",
-                    "ca" to "Canada", "ch" to "Switzerland", "se" to "Sweden",
-                    "no" to "Norway", "fi" to "Finland", "at" to "Austria",
-                    "be" to "Belgium", "es" to "Spain", "it" to "Italy",
-                    "pl" to "Poland", "cz" to "Czechia", "ro" to "Romania",
-                    "jp" to "Japan", "sg" to "Singapore", "au" to "Australia",
+                    "us" to "United States (آمریکا)", "de" to "Germany",
+                    "nl" to "Netherlands", "gb" to "United Kingdom",
+                    "fr" to "France", "ca" to "Canada", "ch" to "Switzerland",
+                    "se" to "Sweden", "sg" to "Singapore",
                 )
                 torCountries.chunked(3).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
