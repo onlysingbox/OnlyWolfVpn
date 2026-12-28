@@ -3,7 +3,6 @@ package ir.onlywolf.vpn.core
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLDecoder
-import java.util.Base64
 import java.util.UUID
 
 /** A saved share-link profile. [outboundJson] is the Xray outbound object. */
@@ -279,9 +278,25 @@ object ProfileParser {
     private fun urlDecode(s: String): String =
         runCatching { URLDecoder.decode(s, "UTF-8") }.getOrDefault(s)
 
+    // Pure-Kotlin Base64 decoder: java.util.Base64 needs API 26+, but the
+    // app now supports Android 7 (API 24) for old armeabi-v7a phones, and
+    // android.util.Base64 is unavailable in JVM unit tests.
     private fun b64Decode(s: String): ByteArray {
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
         val cleaned = s.trim().replace('-', '+').replace('_', '/')
-        val padded = cleaned + "=".repeat((4 - cleaned.length % 4) % 4)
-        return Base64.getDecoder().decode(padded)
+            .filter { it in alphabet || it == '=' }
+        val out = ArrayList<Byte>(cleaned.length * 3 / 4 + 3)
+        var buffer = 0
+        var bits = 0
+        for (c in cleaned) {
+            if (c == '=') break
+            buffer = (buffer shl 6) or alphabet.indexOf(c)
+            bits += 6
+            if (bits >= 8) {
+                bits -= 8
+                out.add((buffer shr bits).toByte())
+            }
+        }
+        return ByteArray(out.size) { out[it] }
     }
 }

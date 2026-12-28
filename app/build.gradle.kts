@@ -51,7 +51,8 @@ android {
 
     defaultConfig {
         applicationId = "ir.onlywolf.vpn"
-        minSdk = 26
+        // Android 7.0+ so old armeabi-v7a phones can install it too.
+        minSdk = 24
         targetSdk = 35
         // CI passes VERSION_CODE (github.run_number + offset) so every build
         // has a higher versionCode and installs over the previous version.
@@ -68,9 +69,9 @@ android {
         } else {
             System.getenv("VERSION_NAME") ?: "1.0.0"
         }
-        // arm64-v8a only, per project spec.
+        // arm64-v8a + armeabi-v7a (old 32-bit phones), one universal APK.
         ndk {
-            abiFilters += "arm64-v8a"
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
@@ -176,3 +177,67 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.org.json)
 }
+
+// ---------------------------------------------------------------------------
+// armeabi-v7a native cores, fetched/built here because the CI workflow
+// (which Muse cannot push) only stages arm64-v8a cores:
+//  - Aether: official aether-android-armv7.tar.gz release asset (sha256).
+//  - Xray: no official android-arm32 asset, so build the pinned tag from
+//    source with the NDK clang for armv7a-linux-androideabi24.
+//  - hev-socks5-tunnel: NDK build with APP_ABI=armeabi-v7a.
+// Runs only when the three .so files are missing (CI checkout), so local
+// builds with cores already staged stay offline.
+val armv7JniLibs = layout.projectDirectory.dir("src/main/jniLibs/armeabi-v7a")
+val fetchArmv7Cores by tasks.registering(Exec::class) {
+    val coreFiles = listOf("libaether.so", "libxray.so", "libhev-socks5-tunnel.so")
+        .map { armv7JniLibs.file(it).asFile }
+    outputs.files(coreFiles)
+    onlyIf { coreFiles.any { !it.exists() || it.length() == 0L } }
+    workingDir = rootProject.projectDir
+    commandLine(
+        "bash", "-c", """
+        set -euxo pipefail
+        out="app/src/main/jniLibs/armeabi-v7a"
+        mkdir -p "${'$'}out"
+        work="${'$'}(mktemp -d)"
+        ndk="${'$'}ANDROID_HOME/ndk/27.2.12479018"
+        test -d "${'$'}ndk"
+
+        # --- Aether armv7 (pinned release, sha256 verified) ---
+        aether_base="https://github.com/CluvexStudio/Aether/releases/download/v2.5.0"
+        curl -fsSL -o "${'$'}work/aether.tar.gz" "${'$'}aether_base/aether-android-armv7.tar.gz"
+        curl -fsSL -o "${'$'}work/aether.tar.gz.sha256" "${'$'}aether_base/aether-android-armv7.tar.gz.sha256"
+        expected="${'$'}(awk '{print ${'$'}1}' "${'$'}work/aether.tar.gz.sha256")"
+        actual="${'$'}(sha256sum "${'$'}work/aether.tar.gz" | awk '{print ${'$'}1}')"
+        test "${'$'}expected" = "${'$'}actual"
+        tar -xzf "${'$'}work/aether.tar.gz" -C "${'$'}work"
+        aether_bin="${'$'}(find "${'$'}work" -maxdepth 2 -type f -name aether | head -n1)"
+        test -n "${'$'}aether_bin"
+        install -m 755 "${'$'}aether_bin" "${'$'}out/libaether.so"
+
+        # --- Xray armv7 from pinned source (no official android-arm32 asset) ---
+        git clone --depth 1 --branch v26.11.9 https://github.com/XTLS/Xray-core.git "${'$'}work/xray-src"
+        cd "${'$'}work/xray-src"
+        export GOOS=android GOARCH=arm GOARM=7 CGO_ENABLED=1 GOTOOLCHAIN=auto
+        export CC="${'$'}ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi24-clang"
+        go build -o "${'$'}work/libxray.so" -trimpath -ldflags "-s -w" ./main
+        cd - > /dev/null
+        install -m 755 "${'$'}work/libxray.so" "${'$'}out/libxray.so"
+
+        # --- hev-socks5-tunnel armeabi-v7a with NDK ---
+        git clone https://github.com/heiher/hev-socks5-tunnel.git "${'$'}work/hev-src"
+        git -C "${'$'}work/hev-src" checkout b6a06542a08ab274074513228b8cb59bb03411eb
+        git -C "${'$'}work/hev-src" submodule update --init --recursive
+        "${'$'}ndk/ndk-build" -C "${'$'}work/hev-src" \
+          NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk \
+          NDK_APPLICATION_MK=Application.mk APP_ABI=armeabi-v7a \
+          APP_CFLAGS="-O3 -DPKGNAME=ir/onlywolf/vpn/service"
+        install -m 755 "${'$'}work/hev-src/libs/armeabi-v7a/libhev-socks5-tunnel.so" \
+          "${'$'}out/libhev-socks5-tunnel.so"
+
+        file "${'$'}out"/*.so
+        ls -la "${'$'}out"
+        """.trimIndent()
+    )
+}
+tasks.named("preBuild") { dependsOn(fetchArmv7Cores) }
