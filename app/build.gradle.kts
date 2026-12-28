@@ -352,4 +352,4 @@ val diagnoseKotlin by tasks.registering(Exec::class) {
             text.replace("\n", " || ").take(3500))
     }
 }
-tasks.named("compileReleaseKotlin") { dependsOn(diagnoseKotlin) }
+tasks.matching { it.name == "compileReleaseKotlin" }.configureEach { dependsOn(diagnoseKotlin) }
