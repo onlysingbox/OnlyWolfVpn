@@ -57,16 +57,16 @@ android {
         // has a higher versionCode and installs over the previous version.
         val envVersionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
         versionCode = envVersionCode
-        // Version scheme requested by Omid: every ten builds increment the
-        // digit after the dot instead of growing into the hundreds.
-        // CI sets VERSION_CODE = run_number + 100, so run 30 -> 0.3.0,
-        // run 31 -> 0.3.1, run 40 -> 0.4.0. versionCode still strictly
-        // increases every build for in-place upgrades.
+        // Version scheme requested by Omid: restart at 1.0.1 (build 45),
+        // then 1.0.2, 1.0.3 ... 1.0.9, 1.1.0 (every ten builds bump the
+        // middle digit). CI sets VERSION_CODE = run_number + 100, so
+        // versionCode still strictly increases for in-place upgrades.
         val runNumber = envVersionCode - 100
-        versionName = if (runNumber > 0) {
-            "0.${runNumber / 10}.${runNumber % 10}"
+        val seq = runNumber - 44
+        versionName = if (seq > 0) {
+            "1.${seq / 10}.${seq % 10}"
         } else {
-            System.getenv("VERSION_NAME") ?: "0.1"
+            System.getenv("VERSION_NAME") ?: "1.0.0"
         }
         // arm64-v8a only, per project spec.
         ndk {

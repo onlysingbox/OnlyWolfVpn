@@ -326,10 +326,29 @@ class WolfVpnService : VpnService() {
             .addRoute("::", 0)
             .addDnsServer(MAPDNS_IPV4)
             .setBlocking(false)
-        // Loop prevention: our own package (and thus the core processes,
-        // which run under the app uid) bypasses the VPN.
-        runCatching { builder.addDisallowedApplication(packageName) }
-            .onFailure { LogBus.log(LogSource.TUN, "addDisallowedApplication failed: $it") }
+        // Split tunnel: if enabled with selected apps, ONLY those apps go
+        // through the VPN; everything else uses direct internet normally.
+        // Otherwise all apps go through, except our own package (loop
+        // prevention for the core processes under the app uid).
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        val split = prefs.getBoolean("split_tunnel", false)
+        val splitApps = prefs.getStringSet("split_apps", emptySet())
+            ?.filter { it != packageName } ?: emptyList()
+        if (split && splitApps.isNotEmpty()) {
+            var added = 0
+            splitApps.forEach { pkg ->
+                runCatching { builder.addAllowedApplication(pkg); added++ }
+                    .onFailure { LogBus.log(LogSource.TUN, "addAllowedApplication $pkg failed: $it") }
+            }
+            LogBus.log(LogSource.TUN, "split tunnel: $added app(s) via VPN, rest direct")
+            if (added == 0) {
+                runCatching { builder.addDisallowedApplication(packageName) }
+            }
+        } else {
+            if (split) LogBus.log(LogSource.TUN, "split tunnel on but no apps selected; all apps via VPN")
+            runCatching { builder.addDisallowedApplication(packageName) }
+                .onFailure { LogBus.log(LogSource.TUN, "addDisallowedApplication failed: $it") }
+        }
 
         val fd = builder.establish() ?: return false
         tunFd = fd

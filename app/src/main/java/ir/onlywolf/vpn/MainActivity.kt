@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -44,6 +45,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -185,6 +187,11 @@ private data class Strings(
     val masqueTransport: String,
     val transportHint: String,
     val fragment: String,
+    val splitTunnel: String,
+    val splitHint: String,
+    val splitSearch: String,
+    val splitNone: String,
+    val splitReconnect: String,
 )
 
 private val FaStrings = Strings(
@@ -228,6 +235,11 @@ private val FaStrings = Strings(
     masqueTransport = "ترنسپورت MASQUE",
     transportHint = "H3 روی QUIC/UDP و H2 روی TCP/TLS؛ اگه H3 وصل نشد H2 رو امتحان کن",
     fragment = "فرگمنت TLS (فقط H2)",
+    splitTunnel = "اسپلیت تونل (فقط اپ‌های انتخابی)",
+    splitHint = "فقط اپ‌هایی که تیک می‌زنی از فیلترشکن عبور می‌کنن؛ بقیه با اینترنت عادی و بدون فیلترشکن کار می‌کنن",
+    splitSearch = "جستجوی اپ…",
+    splitNone = "هیچ اپی انتخاب نشده؛ همه اپ‌ها از فیلترشکن عبور می‌کنن",
+    splitReconnect = "تغییر انتخاب‌ها بعد از قطع و وصل دوباره اعمال می‌شه",
 )
 
 private val EnStrings = Strings(
@@ -271,6 +283,11 @@ private val EnStrings = Strings(
     masqueTransport = "MASQUE transport",
     transportHint = "H3 is QUIC/UDP, H2 is TCP/TLS; if H3 fails try H2",
     fragment = "TLS fragmentation (H2 only)",
+    splitTunnel = "Split tunnel (selected apps only)",
+    splitHint = "Only checked apps go through the VPN; other apps use direct internet normally",
+    splitSearch = "Search apps…",
+    splitNone = "No apps selected; all apps will go through the VPN",
+    splitReconnect = "Selection changes apply after reconnecting",
 )
 
 private fun stateLabel(state: ConnectionState, fa: Boolean): String = when (state) {
@@ -312,6 +329,10 @@ private fun WolfApp() {
     var aetherSni by remember { mutableStateOf(prefs.getString("aether_sni", "") ?: "") }
     var aetherTransport by remember { mutableStateOf(prefs.getString("aether_transport", "h3") ?: "h3") }
     var aetherFragment by remember { mutableStateOf(prefs.getBoolean("aether_fragment", false)) }
+    var splitTunnel by remember { mutableStateOf(prefs.getBoolean("split_tunnel", false)) }
+    var splitApps by remember {
+        mutableStateOf(prefs.getStringSet("split_apps", emptySet())?.toSet() ?: emptySet())
+    }
     val palette = if (dark) DarkPalette else LightPalette
     val strings = if (fa) FaStrings else EnStrings
 
@@ -447,6 +468,16 @@ private fun WolfApp() {
                                 onFragmentChange = {
                                     aetherFragment = it
                                     prefs.edit().putBoolean("aether_fragment", it).apply()
+                                },
+                                splitTunnel = splitTunnel,
+                                onSplitTunnelChange = {
+                                    splitTunnel = it
+                                    prefs.edit().putBoolean("split_tunnel", it).apply()
+                                },
+                                splitApps = splitApps,
+                                onSplitAppsChange = {
+                                    splitApps = it
+                                    prefs.edit().putStringSet("split_apps", it).apply()
                                 },
                             )
                         }
@@ -992,6 +1023,10 @@ private fun SettingsScreen(
     onTransportChange: (String) -> Unit,
     aetherFragment: Boolean,
     onFragmentChange: (Boolean) -> Unit,
+    splitTunnel: Boolean,
+    onSplitTunnelChange: (Boolean) -> Unit,
+    splitApps: Set<String>,
+    onSplitAppsChange: (Set<String>) -> Unit,
 ) {
     val context = LocalContext.current
     val appVersion = remember {
@@ -1165,6 +1200,107 @@ private fun SettingsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChoiceChip(palette, "stealth", aetherScan == "stealth") { onScanChange("stealth") }
                     ChoiceChip(palette, "ironclad", aetherScan == "ironclad") { onScanChange("ironclad") }
+                }
+            }
+        }
+
+
+        SettingsCard(palette) {
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        strings.splitTunnel,
+                        color = palette.text,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(checked = splitTunnel, onCheckedChange = onSplitTunnelChange)
+                }
+                Text(strings.splitHint, color = palette.subText, fontSize = 12.sp)
+                if (splitTunnel) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(strings.splitReconnect, color = palette.subText, fontSize = 12.sp)
+                    if (splitApps.isEmpty()) {
+                        Text(strings.splitNone, color = Orange, fontSize = 12.sp)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    var query by remember { mutableStateOf("") }
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text(strings.splitSearch) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    val apps = remember {
+                        val pm = context.packageManager
+                        val intent = Intent(Intent.ACTION_MAIN)
+                            .addCategory(Intent.CATEGORY_LAUNCHER)
+                        pm.queryIntentActivities(intent, 0)
+                            .map { it.activityInfo.packageName }
+                            .distinct()
+                            .filter { it != context.packageName }
+                            .mapNotNull { pkg ->
+                                runCatching {
+                                    val info = pm.getApplicationInfo(pkg, 0)
+                                    Triple(pkg, pm.getApplicationLabel(info).toString(), info)
+                                }.getOrNull()
+                            }
+                            .sortedBy { it.second.lowercase() }
+                    }
+                    val filtered = apps.filter {
+                        query.isBlank() || it.second.contains(query, true) ||
+                            it.first.contains(query, true)
+                    }
+                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                        items(filtered, key = { it.first }) { (pkg, label, info) ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable {
+                                        onSplitAppsChange(
+                                            if (pkg in splitApps) splitApps - pkg
+                                            else splitApps + pkg
+                                        )
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val icon = remember(pkg) {
+                                    runCatching {
+                                        val d = context.packageManager.getApplicationIcon(info)
+                                        val bmp = android.graphics.Bitmap.createBitmap(
+                                            96, 96, android.graphics.Bitmap.Config.ARGB_8888
+                                        )
+                                        val canvas = android.graphics.Canvas(bmp)
+                                        d.setBounds(0, 0, 96, 96)
+                                        d.draw(canvas)
+                                        bmp.asImageBitmap()
+                                    }.getOrNull()
+                                }
+                                if (icon != null) {
+                                    Image(icon, contentDescription = null,
+                                        modifier = Modifier.size(36.dp))
+                                }
+                                Column(modifier = Modifier.weight(1f)
+                                    .padding(horizontal = 10.dp)) {
+                                    Text(label, color = palette.text, fontSize = 14.sp)
+                                    Text(pkg, color = palette.subText, fontSize = 11.sp)
+                                }
+                                Checkbox(
+                                    checked = pkg in splitApps,
+                                    onCheckedChange = { checked ->
+                                        onSplitAppsChange(
+                                            if (checked) splitApps + pkg else splitApps - pkg
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
