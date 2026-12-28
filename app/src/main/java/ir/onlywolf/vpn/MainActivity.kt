@@ -360,7 +360,7 @@ private fun WolfApp() {
     var dark by remember { mutableStateOf(prefs.getBoolean("dark", true)) }
     var fa by remember { mutableStateOf(prefs.getString("lang", "en") != "en") }
     var aetherProtocol by remember { mutableStateOf(prefs.getString("aether_protocol", "masque") ?: "masque") }
-    var aetherScan by remember { mutableStateOf(prefs.getString("aether_scan", "turbo") ?: "turbo") }
+    var aetherScan by remember { mutableStateOf(prefs.getString("aether_scan", "balanced") ?: "balanced") }
     var aetherFallback by remember { mutableStateOf(prefs.getBoolean("aether_fallback", true)) }
     var aetherSni by remember { mutableStateOf(prefs.getString("aether_sni", "") ?: "") }
     var aetherTransport by remember { mutableStateOf(prefs.getString("aether_transport", "h3") ?: "h3") }
