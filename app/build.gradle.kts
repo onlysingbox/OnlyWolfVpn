@@ -1,10 +1,4 @@
 import java.util.Base64
-import org.gradle.api.DefaultTask
-import org.gradle.api.file.DirectoryProperty
-import org.gradle.api.file.RegularFileProperty
-import org.gradle.api.tasks.InputFile
-import org.gradle.api.tasks.OutputDirectory
-import org.gradle.api.tasks.TaskAction
 
 // Surface the real build failure as an Actions annotation (full logs are
 // not readable from here).
@@ -28,51 +22,26 @@ plugins {
 }
 
 // Launcher icon: the logo ships as base64 text in assets (snapshot pushes
-// are UTF-8 only, so no binary webp can be committed). Decode it into a
-// generated res dir at build time and register that dir through the AGP
-// variant API (addGeneratedSourceDirectory), which wires the task
-// dependency into every resource task correctly. The previous
-// sourceSets + configureEach wiring missed tasks and failed CI.
-abstract class GenerateLogoResTask : DefaultTask() {
-    @get:InputFile
-    abstract val logoB64: RegularFileProperty
-
-    @get:OutputDirectory
-    abstract val outputDir: DirectoryProperty
-
-    @TaskAction
-    fun generate() {
-        val bytes = Base64.getMimeDecoder()
-            .decode(logoB64.get().asFile.readText().trim())
-        val root = outputDir.get().asFile
+// are UTF-8 only, so no binary webp can be committed). Decode it into the
+// res folders at configuration time, before any resource task runs. This
+// deliberately avoids generated-source task wiring, which broke CI unit
+// tests from build 17 on. Generated files are gitignored.
+run {
+    val logoB64 = layout.projectDirectory.file("src/main/assets/logo.webp.b64").asFile
+    if (logoB64.exists()) {
+        val bytes = Base64.getMimeDecoder().decode(logoB64.readText().trim())
         listOf(
-            "mipmap-xxxhdpi/ic_launcher.webp",
-            "mipmap-xxxhdpi/ic_launcher_round.webp",
-            "mipmap-xxxhdpi/ic_launcher_foreground.webp",
-            "drawable-nodpi/logo.webp",
+            "src/main/res/mipmap-xxxhdpi/ic_launcher.webp",
+            "src/main/res/mipmap-xxxhdpi/ic_launcher_round.webp",
+            "src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.webp",
+            "src/main/res/drawable-nodpi/logo.webp",
         ).forEach { relative ->
-            val out = root.resolve(relative)
+            val out = layout.projectDirectory.file(relative).asFile
             out.parentFile.mkdirs()
-            out.writeBytes(bytes)
+            if (!out.exists() || !out.readBytes().contentEquals(bytes)) {
+                out.writeBytes(bytes)
+            }
         }
-    }
-}
-
-extensions.configure<com.android.build.api.variant.ApplicationAndroidComponentsExtension> {
-    onVariants { variant ->
-        // One task + output dir per variant: sharing a single generated
-        // res dir across variants breaks Gradle task-dependency checks
-        // (unit-test resource tasks failed in CI from build 17 on).
-        val taskName = "generateLogoRes" +
-            variant.name.replaceFirstChar { it.uppercase() }
-        val generateLogoRes = tasks.register<GenerateLogoResTask>(taskName) {
-            logoB64.set(layout.projectDirectory.file("src/main/assets/logo.webp.b64"))
-            outputDir.set(layout.buildDirectory.dir("generated/logoRes/${variant.name}"))
-        }
-        variant.sources.res?.addGeneratedSourceDirectory(
-            generateLogoRes,
-            GenerateLogoResTask::outputDir,
-        )
     }
 }
 
@@ -86,8 +55,19 @@ android {
         targetSdk = 35
         // CI passes VERSION_CODE (github.run_number + offset) so every build
         // has a higher versionCode and installs over the previous version.
-        versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
-        versionName = System.getenv("VERSION_NAME") ?: "0.1"
+        val envVersionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
+        versionCode = envVersionCode
+        // Version scheme requested by Omid: every ten builds increment the
+        // digit after the dot instead of growing into the hundreds.
+        // CI sets VERSION_CODE = run_number + 100, so run 30 -> 0.3.0,
+        // run 31 -> 0.3.1, run 40 -> 0.4.0. versionCode still strictly
+        // increases every build for in-place upgrades.
+        val runNumber = envVersionCode - 100
+        versionName = if (runNumber > 0) {
+            "0.${runNumber / 10}.${runNumber % 10}"
+        } else {
+            System.getenv("VERSION_NAME") ?: "0.1"
+        }
         // arm64-v8a only, per project spec.
         ndk {
             abiFilters += "arm64-v8a"

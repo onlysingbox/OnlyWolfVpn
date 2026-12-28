@@ -26,3 +26,7 @@ secrets.properties
 
 # Logo icon resources are generated at build time from
 # app/src/main/assets/logo.webp.b64 into app/build/generated/logoRes/
+app/src/main/res/mipmap-xxxhdpi/ic_launcher.webp
+app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.webp
+app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.webp
+app/src/main/res/drawable-nodpi/logo.webp
