@@ -119,11 +119,11 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = if (System.getenv("KEYSTORE_PATH").isNullOrBlank()) {
-                signingConfigs.getByName("stable")
-            } else {
-                signingConfigs.getByName("release")
-            }
+            // ALWAYS the stable key (cert SHA-256 d2f5fd50...cbaa58).
+            // Never switch to CI-secret signing: if secrets ever reach CI,
+            // the certificate would change and every installed copy would
+            // refuse the upgrade ("package conflicts"), forcing uninstall.
+            signingConfig = signingConfigs.getByName("stable")
         }
     }
 
