@@ -476,7 +476,7 @@ private fun WolfApp() {
                                     prefs.edit().putString("aether_protocol", it).apply()
                                 },
                                 proxyEnabled = proxyEnabled,
-                                onOpenSettings = { tab = 2 },
+                                onOpenSettings = { tab = 1 },
                                 onConnectClick = {
                                     when {
                                         state.isUp || state.isBusy -> {
@@ -507,8 +507,27 @@ private fun WolfApp() {
                                     }
                                 },
                             )
-                            1 -> LogsScreen(palette = palette, strings = strings, fa = fa)
+                            2 -> OutputScreen(
+                                palette = palette, fa = fa,
+                                engine = engine,
+                                onEngineChange = {
+                                    engine = it
+                                    prefs.edit().putString("engine", it).apply()
+                                },
+                                profiles = profiles,
+                                selectedId = selectedId,
+                                onAddClick = { showAddDialog = true },
+                                onSelect = { scope.launch { store.select(it) } },
+                                onDelete = { id ->
+                                    scope.launch {
+                                        store.saveAll(profiles.filterNot { it.id == id })
+                                        if (selectedId == id) store.select(null)
+                                    }
+                                },
+                            )
+                            3 -> LogsScreen(palette = palette, strings = strings, fa = fa)
                             else -> SettingsScreen(
+                                section = if (tab == 1) "input" else "settings",
                                 palette = palette,
                                 strings = strings,
                                 dark = dark,
@@ -552,7 +571,7 @@ private fun WolfApp() {
                                     prefs.edit().putBoolean("aether_fragment", it).apply()
                                 },
                                 proxyEnabled = proxyEnabled,
-                                onOpenSettings = { tab = 2 },
+                                onOpenSettings = { tab = 1 },
                                 onProxyEnabledChange = {
                                     proxyEnabled = it
                                     prefs.edit().putBoolean("proxy_enabled", it).apply()
@@ -691,7 +710,7 @@ private fun WolfApp() {
     }
 }
 
-/** Bottom tabs, always left-to-right: Connection, Logs, Settings. */
+/** Bottom tabs LTR: Connection, Input, Output, Logs, Settings. */
 @Composable
 private fun BottomBar(
     palette: Palette,
@@ -708,7 +727,13 @@ private fun BottomBar(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            val labels = listOf(strings.connectTab, strings.logsTab, strings.settingsTab)
+            val fa = strings.connectTab == "اتصال"
+            val labels = listOf(
+                strings.connectTab,
+                if (fa) "ورودی" else "Input",
+                if (fa) "خروجی" else "Output",
+                strings.logsTab, strings.settingsTab,
+            )
             labels.forEachIndexed { index, label ->
                 val selected = tab == index
                 Box(
@@ -726,7 +751,7 @@ private fun BottomBar(
                     Text(
                         label,
                         color = if (selected) Color.White else palette.subText,
-                        fontSize = 14.sp,
+                        fontSize = 12.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                     )
                 }
@@ -864,10 +889,7 @@ private fun HomeScreen(
                     ),
                     selected = aetherProtocol,
                     enabled = !state.isBusy && !state.isUp,
-                    onSelect = { picked ->
-                        onAetherProtocolChange(picked)
-                        onOpenSettings()
-                    },
+                    onSelect = onAetherProtocolChange,
                 )
                 ConnectButton(state = state, fa = fa, onClick = onConnectClick)
                 OvalSelector(
@@ -881,16 +903,7 @@ private fun HomeScreen(
                     ),
                     selected = engine,
                     enabled = !state.isBusy && !state.isUp,
-                    onSelect = { picked ->
-                        onEngineChange(picked)
-                        // Tapping an oval option opens its page:
-                        // Xray -> profiles, Psiphon/Tor -> info page,
-                        // Aether/Proxy -> their settings page.
-                        when (picked) {
-                            "xray", "psiphon", "tor" -> pageDialog = picked
-                            else -> onOpenSettings()
-                        }
-                    },
+                    onSelect = onEngineChange,
                 )
             }
         }
@@ -1265,7 +1278,7 @@ private fun OvalSelector(
                 Text(
                     option.icon,
                     color = if (isSelected) Color.White else Cyan.copy(alpha = 0.85f),
-                    fontSize = 19.sp,
+                    fontSize = if (isSelected) 23.sp else 18.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 if (isSelected) {
@@ -1359,8 +1372,132 @@ private fun LogoImage(modifier: Modifier = Modifier) {
     }
 }
 
+
+/** Output tab: engine selection (Xray/Psiphon/Tor/Aether/Proxy) + profiles. */
+@Composable
+private fun OutputScreen(
+    palette: Palette,
+    fa: Boolean,
+    engine: String,
+    onEngineChange: (String) -> Unit,
+    profiles: List<Profile>,
+    selectedId: String?,
+    onAddClick: () -> Unit,
+    onSelect: (String) -> Unit,
+    onDelete: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text(
+            if (fa) "خروجی" else "Output",
+            color = palette.text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+        )
+        SettingsCard(palette) {
+            Column {
+                Text(
+                    if (fa) "موتور خروجی" else "Output engine",
+                    color = palette.text, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip(palette, "Xray", engine == "xray") { onEngineChange("xray") }
+                    ChoiceChip(palette, "Psiphon", engine == "psiphon") { onEngineChange("psiphon") }
+                    ChoiceChip(palette, "Tor", engine == "tor") { onEngineChange("tor") }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip(palette, "Aether", engine == "aether") { onEngineChange("aether") }
+                    ChoiceChip(palette, "Proxy", engine == "proxy") { onEngineChange("proxy") }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    when (engine) {
+                        "psiphon" -> if (fa) "سایفون جای Xray؛ کانفیگ لازم نیست."
+                            else "Psiphon instead of Xray; no config needed."
+                        "tor" -> if (fa) "تور جای Xray؛ کانفیگ لازم نیست، کندتر است."
+                            else "Tor instead of Xray; no config needed, slower."
+                        "aether" -> if (fa) "فقط Aether؛ بدون Xray."
+                            else "Aether only; no Xray."
+                        "proxy" -> if (fa) "فقط پروکسی اول؛ در تب ورودی تنظیمش کن."
+                            else "First-hop proxy only; configure it in Input."
+                        else -> if (fa) "Xray از داخل هاپ اول به سرورت وصل می‌شود."
+                            else "Xray connects to your server through the first hop."
+                    },
+                    color = palette.subText, fontSize = 12.sp,
+                )
+            }
+        }
+        SettingsCard(palette) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (fa) "پروفایل‌های Xray" else "Xray profiles",
+                        color = palette.text, fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        modifier = Modifier.size(36.dp).clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(Cyan, Blue)))
+                            .clickable { onAddClick() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("+", color = Color.White, fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (profiles.isEmpty()) {
+                    Text(
+                        if (fa) "پروفایلی نیست؛ با + کانفیگ اضافه کن."
+                        else "No profiles yet; add a config with +.",
+                        color = palette.subText, fontSize = 13.sp,
+                    )
+                }
+                profiles.forEach { profile ->
+                    val selected = profile.id == selectedId
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) palette.cardSelected else palette.chipBg)
+                            .clickable { onSelect(profile.id) }
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(if (selected) "✓" else "○",
+                            color = if (selected) Cyan else palette.subText,
+                            fontSize = 18.sp,
+                            modifier = Modifier.padding(horizontal = 6.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(profile.name, color = palette.text, fontSize = 15.sp,
+                                fontWeight = if (selected) FontWeight.Bold
+                                    else FontWeight.Normal)
+                            Text(profile.protocol.uppercase(), color = Cyan, fontSize = 11.sp)
+                        }
+                        Button(
+                            onClick = { onDelete(profile.id) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Red.copy(alpha = 0.85f),
+                                contentColor = Color.White,
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text(if (fa) "حذف" else "Delete", fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SettingsScreen(
+    section: String,
     palette: Palette,
     strings: Strings,
     dark: Boolean,
@@ -1439,7 +1576,10 @@ private fun SettingsScreen(
                     .border(1.dp, Cyan.copy(alpha = 0.7f), RoundedCornerShape(12.dp)),
             )
             Text(
-                strings.settingsTab,
+                when (section) {
+                    "input" -> if (fa) "ورودی" else "Input"
+                    else -> strings.settingsTab
+                },
                 color = palette.text,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
@@ -1447,6 +1587,7 @@ private fun SettingsScreen(
             )
         }
 
+        if (section == "settings") {
         SettingsCard(palette) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1470,7 +1611,9 @@ private fun SettingsScreen(
                 Text(strings.dark, color = palette.subText, fontSize = 13.sp)
             }
         }
+        }
 
+        if (section == "settings") {
         SettingsCard(palette) {
             Column {
                 Text(strings.language, color = palette.text, fontSize = 16.sp,
@@ -1482,7 +1625,9 @@ private fun SettingsScreen(
                 }
             }
         }
+        }
 
+        if (section == "input") {
         SettingsCard(palette) {
             Column {
                 Text(strings.aetherProtocol, color = palette.text, fontSize = 16.sp,
@@ -1520,8 +1665,10 @@ private fun SettingsScreen(
                 Text(strings.fallbackHint, color = palette.subText, fontSize = 12.sp)
             }
         }
+        }
 
 
+        if (section == "input") {
         SettingsCard(palette) {
             Column {
                 Row(
@@ -1640,7 +1787,9 @@ private fun SettingsScreen(
                 }
             }
         }
+        }
 
+        if (section == "input") {
         SettingsCard(palette) {
             Column {
                 Text(strings.aetherSni, color = palette.text, fontSize = 16.sp,
@@ -1665,7 +1814,9 @@ private fun SettingsScreen(
                 )
             }
         }
+        }
 
+        if (section == "input") {
         SettingsCard(palette) {
             Column {
                 Text(strings.masqueTransport, color = palette.text, fontSize = 16.sp,
@@ -1695,7 +1846,9 @@ private fun SettingsScreen(
                 Text(strings.transportHint, color = palette.subText, fontSize = 12.sp)
             }
         }
+        }
 
+        if (section == "input") {
         SettingsCard(palette) {
             Column {
                 Text(strings.scanMode, color = palette.text, fontSize = 16.sp,
@@ -1713,8 +1866,10 @@ private fun SettingsScreen(
                 }
             }
         }
+        }
 
 
+        if (section == "input") {
         SettingsCard(palette) {
             Column {
                 Text(strings.endpointTitle, color = palette.text, fontSize = 16.sp,
@@ -1806,7 +1961,9 @@ private fun SettingsScreen(
                 }
             }
         }
+        }
 
+        if (section == "settings") {
         SettingsCard(palette) {
             Column {
                 Row(
@@ -1906,7 +2063,9 @@ private fun SettingsScreen(
                 }
             }
         }
+        }
 
+        if (section == "settings") {
         SettingsCard(palette) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(strings.versions, color = palette.text, fontSize = 16.sp,
@@ -1916,6 +2075,7 @@ private fun SettingsScreen(
                 VersionRow(palette, strings.xrayVersion, XRAY_VERSION)
                 VersionRow(palette, strings.hevVersion, HEV_COMMIT)
             }
+        }
         }
     }
 }
