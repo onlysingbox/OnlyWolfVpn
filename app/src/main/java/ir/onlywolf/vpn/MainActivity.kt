@@ -47,6 +47,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
@@ -243,7 +244,7 @@ private val FaStrings = Strings(
     sniInvalid = "SNI معتبر نیست؛ فقط نام دامنه بنویس",
     masqueTransport = "ترنسپورت MASQUE",
     transportHint = "Nothing یعنی پیش‌فرض خود Aether (برای WireGuard و بقیه که H2/H3 نمی‌خوان). H3 روی QUIC/UDP و H2 روی TCP/TLS؛ اگه H3 وصل نشد H2 رو امتحان کن",
-    fragment = "فرگمنت TLS (فقط H2)",
+    fragment = "فرگمنت TLS (H2 + ثبت‌نام WARP همه پروتکل‌ها)",
     splitTunnel = "اسپلیت تونل (فقط اپ‌های انتخابی)",
     splitHint = "فقط اپ‌هایی که تیک می‌زنی از فیلترشکن عبور می‌کنن؛ بقیه با اینترنت عادی و بدون فیلترشکن کار می‌کنن",
     splitSearch = "جستجوی اپ…",
@@ -254,7 +255,7 @@ private val FaStrings = Strings(
     masqueEndpoint = "اندپوینت MASQUE (ip:port)",
     wgEndpoint = "اندپوینت WireGuard (ip:port)",
     findBest = "Find Best Endpoint — پیدا کردن بهترین اندپوینت",
-    findBestHint = "اسکن رو روی ironclad می‌ذاره و دفعه بعد که وصل بشی، Aether از نو اسکن می‌کنه و بهترین اندپوینت رو پیدا و ذخیره می‌کنه؛ بعد می‌تونی با دکمه زیر ثابتش کنی",
+    findBestHint = "همین حالا اسکن ironclad برای پروتکل انتخابی شروع می‌شه؛ پیشرفت اینجا دیده می‌شه و اندپوینت پیدا‌شده خودکار توی فیلد بالا نوشته و ذخیره می‌شه",
     bestEndpoint = "بهترین اندپوینت پیدا‌شده",
     useBest = "ثابت کردن این اندپوینت",
     endpointInvalid = "فرمت درست ip:port هست",
@@ -300,7 +301,7 @@ private val EnStrings = Strings(
     sniInvalid = "Invalid SNI; enter a hostname only",
     masqueTransport = "MASQUE transport",
     transportHint = "Nothing = Aether default (for WireGuard etc. that need no H2/H3). H3 is QUIC/UDP, H2 is TCP/TLS; if H3 fails try H2",
-    fragment = "TLS fragmentation (H2 only)",
+    fragment = "TLS fragmentation (H2 + WARP registration, all protocols)",
     splitTunnel = "Split tunnel (selected apps only)",
     splitHint = "Only checked apps go through the VPN; other apps use direct internet normally",
     splitSearch = "Search apps…",
@@ -311,7 +312,7 @@ private val EnStrings = Strings(
     masqueEndpoint = "MASQUE endpoint (ip:port)",
     wgEndpoint = "WireGuard endpoint (ip:port)",
     findBest = "Find Best Endpoint",
-    findBestHint = "Sets scan to ironclad; next connect Aether rescans from scratch, finds and saves the best endpoint, then you can pin it below",
+    findBestHint = "Starts an ironclad scan now for the selected protocol; progress shows here and the found endpoint is filled into the field above and saved automatically",
     bestEndpoint = "Best endpoint found",
     useBest = "Pin this endpoint",
     endpointInvalid = "Use ip:port format",
@@ -355,7 +356,7 @@ private fun WolfApp() {
     var aetherFallback by remember { mutableStateOf(prefs.getBoolean("aether_fallback", true)) }
     var aetherSni by remember { mutableStateOf(prefs.getString("aether_sni", "") ?: "") }
     var aetherTransport by remember { mutableStateOf(prefs.getString("aether_transport", "h3") ?: "h3") }
-    var aetherFragment by remember { mutableStateOf(prefs.getBoolean("aether_fragment", false)) }
+    var aetherFragment by remember { mutableStateOf(prefs.getBoolean("aether_fragment", true)) }
     var peerMasque by remember { mutableStateOf(prefs.getString("aether_peer_masque", "") ?: "") }
     var peerWg by remember { mutableStateOf(prefs.getString("aether_peer_wg", "") ?: "") }
     var bestEndpoint by remember { mutableStateOf(prefs.getString("aether_best_endpoint", "") ?: "") }
@@ -371,6 +372,15 @@ private fun WolfApp() {
     val profiles by store.profiles.collectAsState(initial = emptyList())
     val selectedId by store.selectedId.collectAsState(initial = null)
     val state by WolfVpnService.state.collectAsState()
+    val endpointScan by WolfVpnService.endpointScan.collectAsState()
+    LaunchedEffect(endpointScan.endpoint, endpointScan.protocol) {
+        if (endpointScan.endpoint.isNotBlank()) {
+            if (endpointScan.protocol == "wg") peerWg = endpointScan.endpoint
+            else peerMasque = endpointScan.endpoint
+            bestEndpoint = endpointScan.endpoint
+            bestProtocol = endpointScan.protocol
+        }
+    }
     val scope = rememberCoroutineScope()
     var tab by remember { mutableIntStateOf(0) }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -512,12 +522,29 @@ private fun WolfApp() {
                                 },
                                 bestEndpoint = bestEndpoint,
                                 bestProtocol = bestProtocol,
+                                endpointScan = endpointScan,
                                 onFindBest = {
-                                    aetherScan = "ironclad"
-                                    prefs.edit()
-                                        .putString("aether_scan", "ironclad")
-                                        .putBoolean("aether_find_best", true)
-                                        .apply()
+                                    // Start the scan NOW in the service;
+                                    // progress/result stream back via
+                                    // WolfVpnService.endpointScan.
+                                    val intent = Intent(
+                                        context, WolfVpnService::class.java
+                                    ).apply {
+                                        action = WolfVpnService.ACTION_FIND_BEST
+                                        putExtra(
+                                            WolfVpnService.EXTRA_PROTOCOL,
+                                            aetherProtocol,
+                                        )
+                                    }
+                                    ContextCompat.startForegroundService(context, intent)
+                                },
+                                onCancelFindBest = {
+                                    val intent = Intent(
+                                        context, WolfVpnService::class.java
+                                    ).apply {
+                                        action = WolfVpnService.ACTION_CANCEL_FIND_BEST
+                                    }
+                                    context.startService(intent)
                                 },
                                 onUseBest = {
                                     if (bestProtocol == "wg" || bestProtocol == "gool-classic") {
@@ -1088,7 +1115,9 @@ private fun SettingsScreen(
     onPeerWgChange: (String) -> Unit,
     bestEndpoint: String,
     bestProtocol: String,
+    endpointScan: ir.onlywolf.vpn.service.EndpointScanState,
     onFindBest: () -> Unit,
+    onCancelFindBest: () -> Unit,
     onUseBest: () -> Unit,
     splitTunnel: Boolean,
     onSplitTunnelChange: (Boolean) -> Unit,
@@ -1245,9 +1274,8 @@ private fun SettingsScreen(
                         modifier = Modifier.weight(1f),
                     )
                     Switch(
-                        checked = aetherFragment && aetherTransport == "h2",
+                        checked = aetherFragment,
                         onCheckedChange = onFragmentChange,
-                        enabled = aetherTransport == "h2",
                     )
                 }
                 Text(strings.transportHint, color = palette.subText, fontSize = 12.sp)
@@ -1306,11 +1334,42 @@ private fun SettingsScreen(
                         modifier = Modifier.padding(top = 6.dp))
                 }
                 Spacer(Modifier.height(12.dp))
-                Button(onClick = onFindBest, modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = onFindBest,
+                    enabled = !endpointScan.running,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Text(strings.findBest)
                 }
                 Text(strings.findBestHint, color = palette.subText, fontSize = 12.sp,
                     modifier = Modifier.padding(top = 6.dp))
+                if (endpointScan.message.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (endpointScan.running) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = Cyan,
+                            )
+                            Spacer(Modifier.size(8.dp))
+                        }
+                        Text(
+                            endpointScan.message,
+                            color = if (endpointScan.endpoint.isNotBlank()) Green
+                            else palette.text,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+                if (endpointScan.running) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onCancelFindBest,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(strings.cancel)
+                    }
+                }
                 if (bestEndpoint.isNotBlank()) {
                     Spacer(Modifier.height(10.dp))
                     Text(

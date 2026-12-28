@@ -45,11 +45,20 @@ import java.io.File
  * Kill switch: if a core dies while connected, the TUN stays established
  * and traffic is blackholed — never a silent direct fallback.
  */
+data class EndpointScanState(
+    val running: Boolean = false,
+    val protocol: String = "",
+    val endpoint: String = "",
+    val message: String = "",
+)
+
 class WolfVpnService : VpnService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var connectJob: Job? = null
     private var supervisorJob: Job? = null
+    private var scanJob: Job? = null
+    private var scanProcess: CoreProcess? = null
 
     private var aether: CoreProcess? = null
     private var xray: CoreProcess? = null
@@ -80,6 +89,20 @@ class WolfVpnService : VpnService() {
                 }
             }
             ACTION_DISCONNECT -> disconnect(userInitiated = true)
+            ACTION_FIND_BEST -> {
+                startForegroundCompat("در حال پیدا کردن بهترین اندپوینت Aether…")
+                findBestEndpoint(intent.getStringExtra(EXTRA_PROTOCOL) ?: "masque")
+            }
+            ACTION_CANCEL_FIND_BEST -> {
+                scanJob?.cancel()
+                scanProcess?.stop(); scanProcess = null
+                _endpointScan.value = EndpointScanState(
+                    running = false, message = "اسکن لغو شد",
+                )
+                if (!_state.value.isUp && !_state.value.isBusy) {
+                    stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
+                }
+            }
         }
         return START_STICKY
     }
@@ -112,7 +135,7 @@ class WolfVpnService : VpnService() {
                 val fallback = prefs.getBoolean("aether_fallback", true)
                 val sni = validSni(prefs.getString("aether_sni", "") ?: "")
                 val transport = prefs.getString("aether_transport", "h3")?.takeIf { it in listOf("h2","h3","none") } ?: "h3"
-                val fragment = prefs.getBoolean("aether_fragment", false)
+                val fragment = prefs.getBoolean("aether_fragment", true)
                 val protocols = if (fallback) {
                     listOf(chosen) + listOf("masque", "wg", "gool", "gool-classic").filter { it != chosen }
                 } else {
@@ -125,7 +148,8 @@ class WolfVpnService : VpnService() {
                         "تلاش Aether با پروتکل ${protocolName(protocol)} و اسکن $scan و SNI=$sni و ترنسپورت ${if (transport=="none") "Nothing (پیش‌فرض Aether)" else transport.uppercase()}" + if (transport == "h2" && fragment) " + Fragment" else "" +
                             if (protocols.size > 1) " (${index + 1}/${protocols.size})" else "",
                     )
-                    startAether(protocol, scan, sni, transport, fragment)
+                    val logMark = LogBus.lines.value.size
+                    aether = startAether(protocol, scan, sni, transport, fragment)
                     // Gool registers a WireGuard identity through the
                     // MASQUE tunnel; if that registration hangs (seen in
                     // Omid's log: api.devices.cloudflare.com timeout after
@@ -154,7 +178,7 @@ class WolfVpnService : VpnService() {
                     // never gets a chance to finish registering.
                     val goolRegistrationFailed = {
                         (protocol == "gool" || protocol == "gool-classic") &&
-                            LogBus.lines.value.takeLast(60).count {
+                            LogBus.lines.value.drop(logMark).count {
                                 it.source == LogSource.AETHER &&
                                     "registration retry" in it.text
                             } >= 3
@@ -271,7 +295,23 @@ class WolfVpnService : VpnService() {
         else -> "MASQUE"
     }
 
-    private fun startAether(protocol: String, scan: String, sni: String, transport: String, fragment: Boolean) {
+    /**
+     * Start one Aether attempt and return its process. [bindPort] differs
+     * for the Settings endpoint scan so it never collides with a live
+     * tunnel; [useFixedPeer]=false forces a fresh scan (Find Best
+     * Endpoint) instead of reusing the pinned endpoint; [quickReconnect]
+     * false forces rescanning instead of the cached last-good gateway.
+     */
+    private fun startAether(
+        protocol: String,
+        scan: String,
+        sni: String,
+        transport: String,
+        fragment: Boolean,
+        bindPort: Int = XrayConfig.AETHER_SOCKS_PORT,
+        useFixedPeer: Boolean = true,
+        quickReconnect: Boolean? = null,
+    ): CoreProcess {
         val dir = File(filesDir, "aether").apply { mkdirs() }
         val bin = File(applicationInfo.nativeLibraryDir, "libaether.so")
         val protocolFlag = when (protocol) {
@@ -280,38 +320,41 @@ class WolfVpnService : VpnService() {
             "gool-classic" -> "--gool-classic"
             else -> "--masque"
         }
-        val scanFlag = if (scan in listOf("turbo", "balanced", "thorough", "stealth", "ironclad")) {
-            scan
-        } else {
-            "turbo"
+        // turbo stops at the first handshake that answers, which on
+        // Irancell is often a gateway that then carries no data; the
+        // WireGuard-family protocols need at least balanced so several
+        // candidates are compared. MASQUE keeps the user's choice.
+        val scanFlag = when {
+            scan !in listOf("turbo", "balanced", "thorough", "stealth", "ironclad") -> "balanced"
+            protocol != "masque" && scan == "turbo" -> "balanced"
+            else -> scan
         }
-        // Explicit obfuscation profile per protocol family (guide:
-        // firewall for MASQUE/Gool, balanced for WG/Classic) so no
-        // interactive prompt is left unanswered for any protocol.
-        val noize = if (protocol == "masque" || protocol == "gool") "firewall" else "balanced"
+        // Explicit obfuscation profile per protocol family so no
+        // interactive prompt is left unanswered. WireGuard handshakes
+        // are fingerprinted on Irancell, so WG/Classic use the heavy
+        // "aggressive" profile (guide example for strict networks);
+        // MASQUE/Gool keep "firewall" (recommended for Iran).
+        val noize = if (protocol == "masque" || protocol == "gool") "firewall" else "aggressive"
         val command = mutableListOf(
             bin.absolutePath,
             protocolFlag, "--scan", scanFlag, "-4",
             "--noize", noize,
-            "--bind", "127.0.0.1:${XrayConfig.AETHER_SOCKS_PORT}",
+            "--bind", "127.0.0.1:$bindPort",
         )
         if (protocol == "wg" || protocol == "gool-classic") {
             command += listOf("--keepalive", "25")
         }
-        // TLS fragmentation also fragments WARP API registration calls
-        // (any protocol), which is where Gool/WG identity creation
-        // was timing out; honor the setting outside MASQUE too.
-        if (fragment && protocol != "masque" && protocol != "gool") {
-            command += "--fragment"
-        }
+        // --fragment fragments the WARP API registration ClientHello
+        // for EVERY protocol (guide), plus the MASQUE H2 carrier.
+        // Registration to api.devices.cloudflare.com is exactly where
+        // WG/Gool identity creation timed out on Irancell, so this is
+        // on by default and independent of the H2/H3 choice.
+        if (fragment) command += "--fragment"
         // SNI only applies to MASQUE transports (plain MASQUE and Gool's
         // outer MASQUE hop); WireGuard has no TLS ClientHello.
         if (protocol == "masque" || protocol == "gool") {
             command += listOf("--masque-sni", sni)
-            if (transport == "h2") {
-                command += "--h2"
-                if (fragment) command += "--fragment"
-            }
+            if (transport == "h2") command += "--h2"
         }
         // Manual / found endpoint (Find Best Endpoint in Settings):
         // --peer for MASQUE (and Gool outer hop), --wg-peer for
@@ -322,7 +365,11 @@ class WolfVpnService : VpnService() {
         } else {
             "aether_peer_wg"
         }
-        val peer = validPeer(prefs.getString(peerKey, "") ?: "")
+        val peer = if (useFixedPeer) {
+            validPeer(prefs.getString(peerKey, "") ?: "")
+        } else {
+            null
+        }
         if (peer != null) {
             command += listOf(
                 if (protocol == "masque" || protocol == "gool") "--peer" else "--wg-peer",
@@ -330,24 +377,26 @@ class WolfVpnService : VpnService() {
             )
             LogBus.log(LogSource.SYSTEM, "اندپوینت ثابت Aether: $peer")
         }
-        if (protocol == "gool-classic" && peer == null) {
-            // Both hops scanned automatically; suppresses the
-            // interactive peers question.
-            command += listOf("--wiw-peers", "auto")
-        }
+        // Gool Classic with no fixed outer hop: AETHER_WIW_PEERS=auto
+        // (env, below) scans both hops. Passing "auto" as the
+        // --wiw-peers FLAG value is invalid (it expects outer,inner)
+        // and made Classic exit immediately.
+        LogBus.log(
+            LogSource.SYSTEM,
+            "مرحله Aether/${protocolName(protocol)}: هویت=" +
+                (if (identityExists(protocol)) "موجود" else "نیست (ثبت‌نام لازم)") +
+                " اسکن=$scanFlag نویز=$noize فرگمنت=$fragment پورت=$bindPort",
+        )
         LogBus.log(
             LogSource.SYSTEM,
             "Aether cmd: ${command.drop(1).joinToString(" ")}",
         )
-        // Find Best Endpoint: force a fresh scan once (ignore cached
-        // last-good gateway), then clear the flag.
-        if (prefs.getBoolean("aether_find_best", false)) {
-            command += "--no-quick-reconnect"
+        val quick = quickReconnect ?: !prefs.getBoolean("aether_find_best", false)
+        if (quickReconnect == null && prefs.getBoolean("aether_find_best", false)) {
             prefs.edit().putBoolean("aether_find_best", false).apply()
-            LogBus.log(LogSource.SYSTEM, "Find Best Endpoint: اسکن تازه برای بهترین اندپوینت…")
-        } else {
-            command += "--quick-reconnect"
         }
+        command += if (quick) "--quick-reconnect" else "--no-quick-reconnect"
+        migrateIdentityFiles(dir)
         val env = mutableMapOf(
             "HOME" to dir.absolutePath,
             "TMPDIR" to cacheDir.absolutePath,
@@ -360,26 +409,193 @@ class WolfVpnService : VpnService() {
             "AETHER_IP" to "4",
             "AETHER_NOIZE" to noize,
             "AETHER_CONFIG" to File(dir, "aether.toml").absolutePath,
-            "AETHER_WG_CONFIG" to File(dir, "aether-wg.toml").absolutePath,
+            "AETHER_WG_CONFIG" to File(dir, "aether.toml").absolutePath,
             "AETHER_MASQUE_CONFIG" to File(dir, "aether-masque.toml").absolutePath,
         )
-        if (protocol == "gool-classic") env["AETHER_GOOL_MODE"] = "classic"
+        if (protocol == "gool-classic") {
+            env["AETHER_GOOL_MODE"] = "classic"
+            if (peer == null) env["AETHER_WIW_PEERS"] = "auto"
+        }
+        if (fragment) env["AETHER_MASQUE_H2_FRAGMENT"] = "1"
         if (protocol == "masque" || protocol == "gool") {
             env["AETHER_MASQUE_SNI"] = sni
             // Nothing: set no transport env at all -> Aether default.
             if (transport == "h2") {
                 env["AETHER_MASQUE_HTTP2"] = "1"
-                env["AETHER_MASQUE_H2_FRAGMENT"] = if (fragment) "1" else "0"
             } else if (transport == "h3") {
                 env["AETHER_MASQUE_HTTP2"] = "0"
             }
         }
-        aether = CoreProcess(
+        return CoreProcess(
             source = LogSource.AETHER,
             command = command,
             workDir = dir,
             env = env,
         ).also { it.start(scope) }
+    }
+
+    /** Earlier builds pointed AETHER_WG_CONFIG at aether-wg.toml; the
+     *  documented WG identity file is aether.toml. Copy the old file
+     *  over once so a registered identity is not thrown away (a fresh
+     *  registration is what Irancell blocks). */
+    private fun migrateIdentityFiles(dir: File) {
+        runCatching {
+            val legacy = File(dir, "aether-wg.toml")
+            val current = File(dir, "aether.toml")
+            if (legacy.exists() && legacy.length() > 0 && !current.exists()) {
+                legacy.copyTo(current)
+                LogBus.log(LogSource.SYSTEM, "هویت WireGuard قبلی به aether.toml منتقل شد")
+            }
+        }
+    }
+
+    private fun identityExists(protocol: String): Boolean {
+        val dir = File(filesDir, "aether")
+        val names = when (protocol) {
+            "masque" -> listOf("aether-masque.toml")
+            "gool" -> listOf("aether-masque.toml", "aether-masque-gool.toml")
+            else -> listOf("aether.toml", "aether-wg.toml")
+        }
+        return names.any { File(dir, it).let { f -> f.exists() && f.length() > 0 } }
+    }
+
+    // ---------------- Find Best Endpoint (Settings) ----------------
+
+    /**
+     * Immediately run a real Aether scan/connect attempt for the chosen
+     * protocol on a side port, streaming progress to Settings via
+     * [endpointScan]. On a successful real-traffic probe the endpoint
+     * Aether actually used is parsed from its log/cache, written into
+     * the matching endpoint field (persisted) and shown. Failure shows
+     * the reason. Never a silent no-op.
+     */
+    private fun findBestEndpoint(requested: String) {
+        if (scanJob?.isActive == true) return
+        // Endpoint fields are per family: Gool scans its MASQUE hop,
+        // Gool Classic its WireGuard outer hop.
+        val protocol = when (requested) {
+            "wg", "gool-classic" -> "wg"
+            else -> "masque"
+        }
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        val scan = "ironclad"
+        val sni = validSni(prefs.getString("aether_sni", "") ?: "")
+        val transport = prefs.getString("aether_transport", "h3")
+            ?.takeIf { it in listOf("h2", "h3", "none") } ?: "h3"
+        val fragment = prefs.getBoolean("aether_fragment", true)
+        _endpointScan.value = EndpointScanState(
+            running = true, protocol = protocol,
+            message = "در حال اسکن ${protocolName(protocol)} برای بهترین اندپوینت… (ironclad، ممکن است چند دقیقه طول بکشد)",
+        )
+        LogBus.log(LogSource.SYSTEM, "Find Best Endpoint: شروع اسکن ${protocolName(protocol)}")
+        scanJob = scope.launch {
+            val startedAt = System.currentTimeMillis()
+            val logMark = LogBus.lines.value.size
+            try {
+                if (!identityExists(protocol)) {
+                    _endpointScan.value = _endpointScan.value.copy(
+                        message = "هویت ${protocolName(protocol)} هنوز ثبت نشده؛ اول ثبت‌نام با فرگمنت TLS انجام می‌شود…",
+                    )
+                    LogBus.log(
+                        LogSource.SYSTEM,
+                        "Find Best Endpoint: هویت ${protocolName(protocol)} نیست؛ ثبت‌نام WARP با --fragment",
+                    )
+                }
+                scanProcess = startAether(
+                    protocol, scan, sni, transport, fragment,
+                    bindPort = SCAN_SOCKS_PORT,
+                    useFixedPeer = false,
+                    quickReconnect = false,
+                )
+                val deadline = startedAt + SCAN_TIMEOUT_MS
+                var found: String? = null
+                var failReason: String? = null
+                while (System.currentTimeMillis() < deadline) {
+                    val elapsed = (System.currentTimeMillis() - startedAt) / 1000
+                    val lastLine = LogBus.lines.value.drop(logMark)
+                        .lastOrNull { it.source == LogSource.AETHER }?.text.orEmpty()
+                    _endpointScan.value = _endpointScan.value.copy(
+                        message = "در حال اسکن ${protocolName(protocol)}… ${elapsed}s" +
+                            if (lastLine.isNotBlank()) "\n$lastLine" else "",
+                    )
+                    if (scanProcess?.isAlive != true) {
+                        failReason = "Aether متوقف شد: " +
+                            LogBus.lines.value.drop(logMark)
+                                .lastOrNull { it.source == LogSource.AETHER }?.text
+                                .orEmpty().ifBlank { "بدون پیام" }
+                        break
+                    }
+                    val ms = SocksProbe.probe(SCAN_SOCKS_PORT, timeoutMs = 6_000)
+                    if (ms != null) {
+                        found = parseEndpoint(protocol, logMark)
+                        if (found == null) {
+                            failReason = "تونل وصل شد (${ms}ms) ولی اندپوینت از لاگ/کش خوانده نشد؛ لاگ Aether را بفرست"
+                        }
+                        break
+                    }
+                    delay(2_000)
+                }
+                if (found != null) {
+                    val peerKey = if (protocol == "masque") {
+                        "aether_peer_masque"
+                    } else {
+                        "aether_peer_wg"
+                    }
+                    prefs.edit()
+                        .putString(peerKey, found)
+                        .putString("aether_best_endpoint", found)
+                        .putString("aether_best_protocol", protocol)
+                        .apply()
+                    _endpointScan.value = EndpointScanState(
+                        running = false, protocol = protocol, endpoint = found,
+                        message = "بهترین اندپوینت ${protocolName(protocol)} پیدا و در فیلد ذخیره شد: $found",
+                    )
+                    LogBus.log(LogSource.SYSTEM, "Find Best Endpoint: $found ذخیره شد")
+                } else {
+                    val reason = failReason
+                        ?: "در ${SCAN_TIMEOUT_MS / 1000} ثانیه اندپوینت سالمی پیدا نشد (اسکن/ثبت‌نام روی این شبکه جواب نداد)"
+                    _endpointScan.value = EndpointScanState(
+                        running = false, protocol = protocol,
+                        message = "پیدا نشد: $reason",
+                    )
+                    LogBus.log(LogSource.SYSTEM, "Find Best Endpoint ناموفق: $reason")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _endpointScan.value = EndpointScanState(
+                    running = false, protocol = protocol,
+                    message = "خطا: ${e.message ?: e.javaClass.simpleName}",
+                )
+            } finally {
+                scanProcess?.stop(); scanProcess = null
+                if (!_state.value.isUp && !_state.value.isBusy) {
+                    stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
+                }
+            }
+        }
+    }
+
+    /** Endpoint Aether actually used: newest ip:port in its log lines
+     *  since [logMark], else the *-lastconn.toml cache. */
+    private fun parseEndpoint(protocol: String, logMark: Int): String? {
+        val fromLogs = LogBus.lines.value.drop(logMark).asReversed()
+            .firstNotNullOfOrNull { line ->
+                if (line.source != LogSource.AETHER) null
+                else Regex("(\\d{1,3}(\\.\\d{1,3}){3}:\\d{1,5})")
+                    .findAll(line.text).map { it.value }
+                    .firstOrNull { validPeer(it) != null && !it.startsWith("127.") }
+            }
+        if (fromLogs != null) return fromLogs
+        return runCatching {
+            File(filesDir, "aether").listFiles()
+                ?.filter { it.name.contains("lastconn") }
+                ?.sortedByDescending { it.lastModified() }
+                ?.firstNotNullOfOrNull { f ->
+                    Regex("(\\d{1,3}(\\.\\d{1,3}){3}:\\d{1,5})")
+                        .find(f.readText())?.value?.takeIf { validPeer(it) != null }
+                }
+        }.getOrNull()
     }
 
     private fun validPeer(raw: String): String? {
@@ -570,6 +786,8 @@ class WolfVpnService : VpnService() {
 
     /** Reverse-order teardown: hev -> TUN -> Xray -> Aether. */
     private fun teardownAll() {
+        scanJob?.cancel(); scanJob = null
+        scanProcess?.stop(); scanProcess = null
         notifJob?.cancel(); notifJob = null
         connectedAtMs = 0L
         _connectedAtMs.value = 0L
@@ -718,7 +936,10 @@ class WolfVpnService : VpnService() {
     companion object {
         const val ACTION_CONNECT = "ir.onlywolf.vpn.CONNECT"
         const val ACTION_DISCONNECT = "ir.onlywolf.vpn.DISCONNECT"
+        const val ACTION_FIND_BEST = "ir.onlywolf.vpn.FIND_BEST"
+        const val ACTION_CANCEL_FIND_BEST = "ir.onlywolf.vpn.CANCEL_FIND_BEST"
         const val EXTRA_OUTBOUND_JSON = "outbound_json"
+        const val EXTRA_PROTOCOL = "protocol"
 
         private const val CHANNEL_ID = "onlywolfvpn"
         private const val NOTIF_ID = 1
@@ -730,11 +951,16 @@ class WolfVpnService : VpnService() {
         private const val AETHER_GOOL_TIMEOUT_MS = 150_000L
         private const val DEFAULT_SNI = "www.cloudflare.com"
         private const val XRAY_TIMEOUT_MS = 90_000L
+        private const val SCAN_SOCKS_PORT = 1821
+        private const val SCAN_TIMEOUT_MS = 300_000L
 
         private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
         val state: StateFlow<ConnectionState> = _state.asStateFlow()
         private val _connectedAtMs = MutableStateFlow(0L)
         val connectedAtMsFlow: StateFlow<Long> = _connectedAtMs.asStateFlow()
+
+        private val _endpointScan = MutableStateFlow(EndpointScanState())
+        val endpointScan: StateFlow<EndpointScanState> = _endpointScan.asStateFlow()
 
         /** Real in-tunnel ping: timed HTTP request through Xray's SOCKS inbound. */
         suspend fun pingThroughTunnel(): Long? =

@@ -22,6 +22,10 @@ class CoreProcess(
         val pb = ProcessBuilder(command)
             .directory(workDir)
             .redirectErrorStream(true)
+            // Never leave a core waiting on an interactive prompt: stdin
+            // is /dev/null, so any unanswered question fails fast and
+            // visibly in the log instead of hanging the attempt forever.
+            .redirectInput(ProcessBuilder.Redirect.from(java.io.File("/dev/null")))
         pb.environment().putAll(env)
         val p = pb.start()
         process = p
