@@ -322,7 +322,8 @@ tasks.named("preBuild") { dependsOn(fetchPsiphonEntries) }
 // Diagnose: run kotlinc directly so compiler errors surface as annotations.
 val diagnoseCp by configurations.creating
 dependencies { diagnoseCp("org.jetbrains.kotlin:kotlin-compiler-embeddable:2.1.21")
-    diagnoseCp("org.jetbrains.kotlin:kotlin-compose-compiler-plugin-embeddable:2.1.21") }
+    diagnoseCp("org.jetbrains.kotlin:kotlin-compose-compiler-plugin-embeddable:2.1.21")
+    diagnoseCp("org.jetbrains.kotlin:kotlin-stdlib:2.1.21") }
 val diagnoseKotlin by tasks.registering(Exec::class) {
     val out = ByteArrayOutputStream()
     standardOutput = out
@@ -336,7 +337,7 @@ val diagnoseKotlin by tasks.registering(Exec::class) {
         val compilerJar = diagFiles.firstOrNull { it.name.startsWith("kotlin-compiler-embeddable") }
         val sources = fileTree("src/main/java") { include("**/*.kt") }.files
         val args = mutableListOf(
-            "java", "-cp", compilerJar?.absolutePath ?: "",
+            "java", "-cp", diagFiles.joinToString(":") { it.absolutePath },
             "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
             "-classpath", (cp + androidJar).joinToString(":") { it.absolutePath },
             "-d", "/tmp/diag-out", "-jvm-target", "17", "-no-stdlib", "-no-reflect",
