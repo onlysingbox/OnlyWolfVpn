@@ -132,17 +132,32 @@ class WolfVpnService : VpnService() {
                     // MASQUE itself validated), bail out early and fall
                     // back to plain MASQUE instead of waiting/killing a
                     // validated tunnel.
-                    val timeout = when {
-                        protocols.size == 1 -> AETHER_TIMEOUT_MS
-                        protocol == "gool" || protocol == "gool-classic" -> AETHER_GOOL_TIMEOUT_MS
+                    // Scan modes need very different time: ironclad /
+                    // thorough / stealth legitimately take minutes, so
+                    // a flat 90s gate killed WG/Gool scans that were
+                    // still working. Scale the gate by scan mode.
+                    val scanBase = when (scan) {
+                        "balanced" -> 120_000L
+                        "thorough" -> 180_000L
+                        "stealth" -> 240_000L
+                        "ironclad" -> 300_000L
                         else -> AETHER_FALLBACK_TIMEOUT_MS
                     }
+                    val timeout = when {
+                        protocols.size == 1 -> scanBase + 60_000L
+                        protocol == "gool" || protocol == "gool-classic" ->
+                            maxOf(scanBase, AETHER_GOOL_TIMEOUT_MS)
+                        else -> scanBase
+                    }
+                    // Registration retries internally (4 tries); only
+                    // bail when it is clearly exhausted, otherwise Gool
+                    // never gets a chance to finish registering.
                     val goolRegistrationFailed = {
-                        (protocol == "gool" || protocol == "gool-classic") && LogBus.lines.value.takeLast(40).any {
-                            it.source == LogSource.AETHER &&
-                                ("registration retry" in it.text ||
-                                    "did not answer" in it.text)
-                        }
+                        (protocol == "gool" || protocol == "gool-classic") &&
+                            LogBus.lines.value.takeLast(60).count {
+                                it.source == LogSource.AETHER &&
+                                    "registration retry" in it.text
+                            } >= 3
                     }
                     if (awaitTraffic(
                             XrayConfig.AETHER_SOCKS_PORT, timeout,
@@ -270,11 +285,25 @@ class WolfVpnService : VpnService() {
         } else {
             "turbo"
         }
+        // Explicit obfuscation profile per protocol family (guide:
+        // firewall for MASQUE/Gool, balanced for WG/Classic) so no
+        // interactive prompt is left unanswered for any protocol.
+        val noize = if (protocol == "masque" || protocol == "gool") "firewall" else "balanced"
         val command = mutableListOf(
             bin.absolutePath,
             protocolFlag, "--scan", scanFlag, "-4",
+            "--noize", noize,
             "--bind", "127.0.0.1:${XrayConfig.AETHER_SOCKS_PORT}",
         )
+        if (protocol == "wg" || protocol == "gool-classic") {
+            command += listOf("--keepalive", "25")
+        }
+        // TLS fragmentation also fragments WARP API registration calls
+        // (any protocol), which is where Gool/WG identity creation
+        // was timing out; honor the setting outside MASQUE too.
+        if (fragment && protocol != "masque" && protocol != "gool") {
+            command += "--fragment"
+        }
         // SNI only applies to MASQUE transports (plain MASQUE and Gool's
         // outer MASQUE hop); WireGuard has no TLS ClientHello.
         if (protocol == "masque" || protocol == "gool") {
@@ -301,6 +330,15 @@ class WolfVpnService : VpnService() {
             )
             LogBus.log(LogSource.SYSTEM, "اندپوینت ثابت Aether: $peer")
         }
+        if (protocol == "gool-classic" && peer == null) {
+            // Both hops scanned automatically; suppresses the
+            // interactive peers question.
+            command += listOf("--wiw-peers", "auto")
+        }
+        LogBus.log(
+            LogSource.SYSTEM,
+            "Aether cmd: ${command.drop(1).joinToString(" ")}",
+        )
         // Find Best Endpoint: force a fresh scan once (ignore cached
         // last-good gateway), then clear the flag.
         if (prefs.getBoolean("aether_find_best", false)) {
@@ -313,7 +351,19 @@ class WolfVpnService : VpnService() {
         val env = mutableMapOf(
             "HOME" to dir.absolutePath,
             "TMPDIR" to cacheDir.absolutePath,
+            // Env equivalents suppress every interactive question and
+            // pin identity/config files inside the persisted app data
+            // dir, so WG/MASQUE/Gool identities survive restarts and
+            // registration happens only once.
+            "AETHER_PROTOCOL" to if (protocol == "gool-classic") "gool" else protocol,
+            "AETHER_SCAN" to scanFlag,
+            "AETHER_IP" to "4",
+            "AETHER_NOIZE" to noize,
+            "AETHER_CONFIG" to File(dir, "aether.toml").absolutePath,
+            "AETHER_WG_CONFIG" to File(dir, "aether-wg.toml").absolutePath,
+            "AETHER_MASQUE_CONFIG" to File(dir, "aether-masque.toml").absolutePath,
         )
+        if (protocol == "gool-classic") env["AETHER_GOOL_MODE"] = "classic"
         if (protocol == "masque" || protocol == "gool") {
             env["AETHER_MASQUE_SNI"] = sni
             // Nothing: set no transport env at all -> Aether default.
@@ -677,7 +727,7 @@ class WolfVpnService : VpnService() {
         private const val MAPDNS_IPV4 = "198.18.0.2"
         private const val AETHER_TIMEOUT_MS = 180_000L
         private const val AETHER_FALLBACK_TIMEOUT_MS = 90_000L
-        private const val AETHER_GOOL_TIMEOUT_MS = 60_000L
+        private const val AETHER_GOOL_TIMEOUT_MS = 150_000L
         private const val DEFAULT_SNI = "www.cloudflare.com"
         private const val XRAY_TIMEOUT_MS = 90_000L
 
