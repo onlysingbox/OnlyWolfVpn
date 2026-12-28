@@ -134,7 +134,13 @@ class WolfVpnService : VpnService() {
                 // Irancell) automatically falls through to the next one.
                 setState(ConnectionState.StartingAether)
                 val prefs = getSharedPreferences("settings", MODE_PRIVATE)
-                val chosen = prefs.getString("aether_protocol", "masque") ?: "masque"
+                // Auto is the default (like the first versions): one-time
+                // migration so existing installs also land on Auto.
+                if (!prefs.getBoolean("aether_auto_default_v1", false)) {
+                    prefs.edit().putString("aether_protocol", "auto")
+                        .putBoolean("aether_auto_default_v1", true).apply()
+                }
+                val chosen = prefs.getString("aether_protocol", "auto") ?: "auto"
                 val scan = prefs.getString("aether_scan", "balanced") ?: "balanced"
                 val fallback = prefs.getBoolean("aether_fallback", true)
                 val sni = validSni(prefs.getString("aether_sni", "") ?: "")
@@ -145,14 +151,22 @@ class WolfVpnService : VpnService() {
                 // the cached endpoint loops forever, so the second
                 // attempt forces a fresh thorough rescan for a
                 // different endpoint/port.
-                val protocols: List<Pair<String, Boolean>> = buildList {
+                val protocols: List<Pair<String, Boolean>> = if (chosen == "auto") {
+                    // Auto: MASQUE H3 first (works on MCI+Irancell),
+                    // then Gool (outer MASQUE H3), then WG, Classic last.
+                    listOf("masque", "gool", "wg", "gool-classic").map { it to false }
+                } else buildList {
                     add(chosen to false)
                     if (chosen != "masque") add(chosen to true)
                     if (fallback) {
-                        listOf("masque", "wg", "gool", "gool-classic")
+                        listOf("masque", "gool", "wg", "gool-classic")
                             .filter { it != chosen }
                             .forEach { add(it to false) }
                     }
+                }
+                if (chosen == "auto") {
+                    LogBus.log(LogSource.SYSTEM,
+                        "حالت خودکار (Auto): اول MASQUE H3، بعد Gool، WireGuard و Gool Classic")
                 }
                 var aetherOk = false
                 for ((index, attempt) in protocols.withIndex()) {

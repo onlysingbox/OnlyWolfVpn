@@ -359,7 +359,14 @@ private fun WolfApp() {
     }
     var dark by remember { mutableStateOf(prefs.getBoolean("dark", true)) }
     var fa by remember { mutableStateOf(prefs.getString("lang", "en") != "en") }
-    var aetherProtocol by remember { mutableStateOf(prefs.getString("aether_protocol", "masque") ?: "masque") }
+    var aetherProtocol by remember {
+        // Auto default (one-time migration for existing installs).
+        if (!prefs.getBoolean("aether_auto_default_v1", false)) {
+            prefs.edit().putString("aether_protocol", "auto")
+                .putBoolean("aether_auto_default_v1", true).apply()
+        }
+        mutableStateOf(prefs.getString("aether_protocol", "auto") ?: "auto")
+    }
     var aetherScan by remember { mutableStateOf(prefs.getString("aether_scan", "balanced") ?: "balanced") }
     var aetherFallback by remember { mutableStateOf(prefs.getBoolean("aether_fallback", true)) }
     var aetherSni by remember { mutableStateOf(prefs.getString("aether_sni", "") ?: "") }
@@ -1206,6 +1213,10 @@ private fun SettingsScreen(
                 Text(strings.aetherProtocol, color = palette.text, fontSize = 16.sp,
                     fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip(palette, "Auto (خودکار)", aetherProtocol == "auto") { onProtocolChange("auto") }
+                }
+                Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChoiceChip(palette, "MASQUE", aetherProtocol == "masque") { onProtocolChange("masque") }
                     ChoiceChip(palette, "WireGuard", aetherProtocol == "wg") { onProtocolChange("wg") }
