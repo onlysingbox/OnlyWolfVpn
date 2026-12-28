@@ -354,7 +354,9 @@ val buildLyrebird by tasks.registering(Exec::class) {
         export CGO_ENABLED=0 GOTOOLCHAIN=auto GOOS=android
         GOARCH=arm64 go build -o "${'$'}work/liblyrebird-arm64.so" \
           -trimpath -ldflags "-s -w -checklinkname=0" ./cmd/lyrebird
-        GOARCH=arm GOARM=7 go build -o "${'$'}work/liblyrebird-armv7.so" \
+        ndk="${'$'}ANDROID_HOME/ndk/27.2.12479018"
+        CC="${'$'}ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi24-clang" \
+        CGO_ENABLED=1 GOARCH=arm GOARM=7 go build -o "${'$'}work/liblyrebird-armv7.so" \
           -trimpath -ldflags "-s -w -checklinkname=0" ./cmd/lyrebird
         mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a
         cd - > /dev/null
