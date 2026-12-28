@@ -335,7 +335,11 @@ val diagnoseKotlin by tasks.registering(Exec::class) {
     errorOutput = out
     isIgnoreExitValue = true
     doFirst {
-        val cp = configurations.getByName("releaseCompileClasspath").files
+        val cp = configurations.getByName("releaseCompileClasspath").incoming
+            .artifactView { attributes { attribute(
+                org.gradle.api.attributes.Attribute.of("artifactType", String::class.java),
+                "android-classes-jar") } }.files.files +
+            configurations.getByName("releaseCompileClasspath").files.filter { it.extension == "jar" }
         val androidJar = File(android.sdkDirectory, "platforms/android-35/android.jar")
         val diagFiles = configurations.getByName("diagnoseCp").files
         val composePlugin = diagFiles.firstOrNull { it.name.contains("compose-compiler") }
