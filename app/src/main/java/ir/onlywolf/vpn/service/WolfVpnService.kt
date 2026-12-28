@@ -1238,7 +1238,7 @@ class WolfVpnService : VpnService() {
         }
     }
 
-    private fun startTunInternal(socksPort): Boolean {
+    private fun startTunInternal(socksPort: Int): Boolean {
         // Jumbo MTU can make establish() fail on old devices; use a
         // conservative MTU before Android 10.
         val mtu = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) 1500 else 8500

@@ -357,7 +357,7 @@ val diagnoseKotlin by tasks.registering(Exec::class) {
     doLast {
         val lines = out.toString().lines().filter { !it.trimStart().startsWith("at ") }.filter {
             it.contains("Caused") || it.contains("error:") || it.contains("Exception") ||
-            it.contains("attachment") || it.contains("While analysing") || it.contains("Duplicate")
+            it.contains("attachment") || it.contains("While analysing") || it.contains("Duplicate") && !it.contains("unresolved reference 'R'")
         }
         println("::error::DIAG_LOG " + lines.joinToString(" || ").take(3500))
     }
