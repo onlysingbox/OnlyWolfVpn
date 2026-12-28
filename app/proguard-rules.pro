@@ -1,0 +1,4 @@
+-keep class ca.psiphon.** { *; }
+-keep class ir.onlywolf.vpn.service.TProxyService { *; }
+-keepclasseswithmembernames class * { native <methods>; }
+-dontwarn ca.psiphon.**

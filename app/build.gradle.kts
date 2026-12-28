@@ -1,4 +1,3 @@
-import java.io.ByteArrayOutputStream
 import java.util.Base64
 
 // Surface the real build failure as an Actions annotation (full logs are
@@ -117,7 +116,9 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = if (System.getenv("KEYSTORE_PATH").isNullOrBlank()) {
                 signingConfigs.getByName("stable")
             } else {
@@ -319,40 +320,3 @@ val fetchPsiphonEntries by tasks.registering(Exec::class) {
 }
 tasks.named("preBuild") { dependsOn(fetchPsiphonEntries) }
 
-// Diagnose: run kotlinc directly so compiler errors surface as annotations.
-val diagnoseCp by configurations.creating
-dependencies { diagnoseCp("org.jetbrains.kotlin:kotlin-compiler-embeddable:2.1.21")
-    diagnoseCp("org.jetbrains.kotlin:kotlin-compose-compiler-plugin-embeddable:2.1.21")
-    diagnoseCp("org.jetbrains.kotlin:kotlin-stdlib:2.1.21") }
-val diagnoseKotlin by tasks.registering(Exec::class) {
-    val out = ByteArrayOutputStream()
-    standardOutput = out
-    errorOutput = out
-    isIgnoreExitValue = true
-    doFirst {
-        val cp = configurations.getByName("releaseCompileClasspath").files
-        val androidJar = File(android.sdkDirectory, "platforms/android-35/android.jar")
-        val diagFiles = configurations.getByName("diagnoseCp").files
-        val composePlugin = diagFiles.firstOrNull { it.name.contains("compose-compiler") }
-        val compilerJar = diagFiles.firstOrNull { it.name.startsWith("kotlin-compiler-embeddable") }
-        val sources = fileTree("src/main/java") { include("**/*.kt") }.files
-        val args = mutableListOf(
-            "java", "-cp", diagFiles.joinToString(":") { it.absolutePath },
-            "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
-            "-classpath", (cp + androidJar).joinToString(":") { it.absolutePath },
-            "-d", "/tmp/diag-out", "-jvm-target", "17", "-no-stdlib", "-no-reflect",
-        )
-        if (composePlugin != null) {
-            args += listOf("-Xplugin=${composePlugin.absolutePath}")
-        }
-        args += sources.map { it.absolutePath }
-        commandLine(args)
-        println("::error::DIAG compilerJar=$compilerJar composePlugin=$composePlugin sources=${sources.size}")
-    }
-    doLast {
-        val text = out.toString()
-        println("::error::DIAG_EXIT=$executionResult DIAG_LOG " +
-            text.replace("\n", " || ").take(3500))
-    }
-}
-tasks.matching { it.name == "compileReleaseKotlin" }.configureEach { dependsOn(diagnoseKotlin) }
