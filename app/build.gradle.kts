@@ -317,3 +317,38 @@ val fetchPsiphonEntries by tasks.registering(Exec::class) {
     )
 }
 tasks.named("preBuild") { dependsOn(fetchPsiphonEntries) }
+
+// Diagnose: run kotlinc directly so compiler errors surface as annotations.
+val diagnoseKotlin by tasks.registering(Exec::class) {
+    val out = java.io.ByteArrayOutputStream()
+    standardOutput = out
+    errorOutput = out
+    isIgnoreExitValue = true
+    doFirst {
+        val cp = configurations.getByName("releaseCompileClasspath").files
+        val androidJar = File(android.sdkDirectory, "platforms/android-35/android.jar")
+        val composePlugin = cp.firstOrNull { it.name.contains("compose-compiler") }
+        val compilerJar = cp.firstOrNull { it.name.startsWith("kotlin-compiler-embeddable") }
+            ?: File(gradle.gradleUserHomeDir, "caches").walkTopDown()
+                .firstOrNull { it.name.startsWith("kotlin-compiler-embeddable") }
+        val sources = fileTree("src/main/java") { include("**/*.kt") }.files
+        val args = mutableListOf(
+            "java", "-cp", compilerJar?.absolutePath ?: "",
+            "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
+            "-classpath", (cp + androidJar).joinToString(":") { it.absolutePath },
+            "-d", "/tmp/diag-out", "-jvm-target", "17", "-no-stdlib", "-no-reflect",
+        )
+        if (composePlugin != null) {
+            args += listOf("-Xplugin=${composePlugin.absolutePath}")
+        }
+        args += sources.map { it.absolutePath }
+        commandLine(args)
+        println("::warning::DIAG compilerJar=$compilerJar composePlugin=$composePlugin sources=${sources.size}")
+    }
+    doLast {
+        val text = out.toString()
+        println("::error::DIAG_EXIT=$executionResult DIAG_LOG " +
+            text.replace("\n", " || ").take(3500))
+    }
+}
+tasks.named("compileReleaseKotlin") { dependsOn(diagnoseKotlin) }
