@@ -182,7 +182,7 @@ fun OutputScreen(
                     "US" to "United States (آمریکا)", "DE" to "Germany",
                     "NL" to "Netherlands", "GB" to "United Kingdom",
                     "FR" to "France", "CA" to "Canada", "CH" to "Switzerland",
-                    "SE" to "Sweden", "SG" to "Singapore",
+                    "SE" to "Sweden", "SG" to "Singapore", "JP" to "Japan",
                 )
                 countries.chunked(3).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -217,7 +217,7 @@ fun OutputScreen(
                     "us" to "United States (آمریکا)", "de" to "Germany",
                     "nl" to "Netherlands", "gb" to "United Kingdom",
                     "fr" to "France", "ca" to "Canada", "ch" to "Switzerland",
-                    "se" to "Sweden", "sg" to "Singapore",
+                    "se" to "Sweden", "sg" to "Singapore", "jp" to "Japan",
                 )
                 torCountries.chunked(3).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
