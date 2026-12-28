@@ -69,11 +69,9 @@ android {
         } else {
             System.getenv("VERSION_NAME") ?: "1.0.0"
         }
-        // Two separate APKs (Omid's request, not universal):
-        // arm64-v8a for new phones, armeabi-v7a for old 32-bit phones.
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
-        }
+        // Two separate APKs via ABI splits below (Omid's request, not
+        // universal): arm64-v8a new phones, armeabi-v7a old 32-bit.
+        // No ndk.abiFilters here: AGP rejects it together with splits.
     }
 
     signingConfigs {
