@@ -111,6 +111,8 @@ class WolfVpnService : VpnService() {
                 val scan = prefs.getString("aether_scan", "turbo") ?: "turbo"
                 val fallback = prefs.getBoolean("aether_fallback", true)
                 val sni = validSni(prefs.getString("aether_sni", "") ?: "")
+                val transport = if (prefs.getString("aether_transport", "h3") == "h2") "h2" else "h3"
+                val fragment = prefs.getBoolean("aether_fragment", false)
                 val protocols = if (fallback) {
                     listOf(chosen) + listOf("masque", "wg", "gool", "gool-classic").filter { it != chosen }
                 } else {
@@ -120,10 +122,10 @@ class WolfVpnService : VpnService() {
                 for ((index, protocol) in protocols.withIndex()) {
                     LogBus.log(
                         LogSource.SYSTEM,
-                        "تلاش Aether با پروتکل ${protocolName(protocol)} و اسکن $scan و SNI=$sni" +
+                        "تلاش Aether با پروتکل ${protocolName(protocol)} و اسکن $scan و SNI=$sni و ترنسپورت ${transport.uppercase()}" + if (transport == "h2" && fragment) " + Fragment" else "" +
                             if (protocols.size > 1) " (${index + 1}/${protocols.size})" else "",
                     )
-                    startAether(protocol, scan, sni)
+                    startAether(protocol, scan, sni, transport, fragment)
                     // Gool registers a WireGuard identity through the
                     // MASQUE tunnel; if that registration hangs (seen in
                     // Omid's log: api.devices.cloudflare.com timeout after
@@ -253,7 +255,7 @@ class WolfVpnService : VpnService() {
         else -> "MASQUE"
     }
 
-    private fun startAether(protocol: String, scan: String, sni: String) {
+    private fun startAether(protocol: String, scan: String, sni: String, transport: String, fragment: Boolean) {
         val dir = File(filesDir, "aether").apply { mkdirs() }
         val bin = File(applicationInfo.nativeLibraryDir, "libaether.so")
         val protocolFlag = when (protocol) {
@@ -276,6 +278,10 @@ class WolfVpnService : VpnService() {
         // outer MASQUE hop); WireGuard has no TLS ClientHello.
         if (protocol == "masque" || protocol == "gool") {
             command += listOf("--masque-sni", sni)
+            if (transport == "h2") {
+                command += "--h2"
+                if (fragment) command += "--fragment"
+            }
         }
         aether = CoreProcess(
             source = LogSource.AETHER,
@@ -285,6 +291,8 @@ class WolfVpnService : VpnService() {
                 "HOME" to dir.absolutePath,
                 "TMPDIR" to cacheDir.absolutePath,
                 "AETHER_MASQUE_SNI" to sni,
+                "AETHER_MASQUE_HTTP2" to if (transport == "h2") "1" else "0",
+                "AETHER_MASQUE_H2_FRAGMENT" to if (transport == "h2" && fragment) "1" else "0",
             ),
         ).also { it.start(scope) }
     }

@@ -182,6 +182,9 @@ private data class Strings(
     val aetherSni: String,
     val sniHint: String,
     val sniInvalid: String,
+    val masqueTransport: String,
+    val transportHint: String,
+    val fragment: String,
 )
 
 private val FaStrings = Strings(
@@ -222,6 +225,9 @@ private val FaStrings = Strings(
     aetherSni = "SNI اتر (MASQUE)",
     sniHint = "خالی = پیش‌فرض www.cloudflare.com؛ مثلاً consumer-masque.cloudflareclient.com",
     sniInvalid = "SNI معتبر نیست؛ فقط نام دامنه بنویس",
+    masqueTransport = "ترنسپورت MASQUE",
+    transportHint = "H3 روی QUIC/UDP و H2 روی TCP/TLS؛ اگه H3 وصل نشد H2 رو امتحان کن",
+    fragment = "فرگمنت TLS (فقط H2)",
 )
 
 private val EnStrings = Strings(
@@ -262,6 +268,9 @@ private val EnStrings = Strings(
     aetherSni = "Aether SNI (MASQUE)",
     sniHint = "Empty = default www.cloudflare.com; e.g. consumer-masque.cloudflareclient.com",
     sniInvalid = "Invalid SNI; enter a hostname only",
+    masqueTransport = "MASQUE transport",
+    transportHint = "H3 is QUIC/UDP, H2 is TCP/TLS; if H3 fails try H2",
+    fragment = "TLS fragmentation (H2 only)",
 )
 
 private fun stateLabel(state: ConnectionState, fa: Boolean): String = when (state) {
@@ -301,6 +310,8 @@ private fun WolfApp() {
     var aetherScan by remember { mutableStateOf(prefs.getString("aether_scan", "turbo") ?: "turbo") }
     var aetherFallback by remember { mutableStateOf(prefs.getBoolean("aether_fallback", true)) }
     var aetherSni by remember { mutableStateOf(prefs.getString("aether_sni", "") ?: "") }
+    var aetherTransport by remember { mutableStateOf(prefs.getString("aether_transport", "h3") ?: "h3") }
+    var aetherFragment by remember { mutableStateOf(prefs.getBoolean("aether_fragment", false)) }
     val palette = if (dark) DarkPalette else LightPalette
     val strings = if (fa) FaStrings else EnStrings
 
@@ -426,6 +437,16 @@ private fun WolfApp() {
                                 onSniChange = {
                                     aetherSni = it
                                     prefs.edit().putString("aether_sni", it.trim()).apply()
+                                },
+                                aetherTransport = aetherTransport,
+                                onTransportChange = {
+                                    aetherTransport = it
+                                    prefs.edit().putString("aether_transport", it).apply()
+                                },
+                                aetherFragment = aetherFragment,
+                                onFragmentChange = {
+                                    aetherFragment = it
+                                    prefs.edit().putBoolean("aether_fragment", it).apply()
                                 },
                             )
                         }
@@ -967,6 +988,10 @@ private fun SettingsScreen(
     onFallbackChange: (Boolean) -> Unit,
     aetherSni: String,
     onSniChange: (String) -> Unit,
+    aetherTransport: String,
+    onTransportChange: (String) -> Unit,
+    aetherFragment: Boolean,
+    onFragmentChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val appVersion = remember {
@@ -1093,6 +1118,36 @@ private fun SettingsScreen(
                     fontSize = 12.sp,
                     modifier = Modifier.padding(top = 6.dp),
                 )
+            }
+        }
+
+        SettingsCard(palette) {
+            Column {
+                Text(strings.masqueTransport, color = palette.text, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip(palette, "HTTP/3 (H3)", aetherTransport == "h3") { onTransportChange("h3") }
+                    ChoiceChip(palette, "HTTP/2 (H2)", aetherTransport == "h2") { onTransportChange("h2") }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        strings.fragment,
+                        color = palette.text,
+                        fontSize = 15.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = aetherFragment && aetherTransport == "h2",
+                        onCheckedChange = onFragmentChange,
+                        enabled = aetherTransport == "h2",
+                    )
+                }
+                Text(strings.transportHint, color = palette.subText, fontSize = 12.sp)
             }
         }
 
