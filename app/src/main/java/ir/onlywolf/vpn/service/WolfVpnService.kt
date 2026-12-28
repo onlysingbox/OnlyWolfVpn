@@ -7,10 +7,13 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.BitmapFactory
+import android.net.TrafficStats
 import android.net.VpnService
+import android.os.Process
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import ir.onlywolf.vpn.MainActivity
+import ir.onlywolf.vpn.R
 import android.graphics.drawable.Icon
 import android.util.Base64
 import ir.onlywolf.vpn.core.ConnectionState
@@ -52,6 +55,17 @@ class WolfVpnService : VpnService() {
     private var xray: CoreProcess? = null
     private var tunFd: ParcelFileDescriptor? = null
     private var tproxy: TProxyService? = null
+
+    // Notification live stats (duration + traffic) while connected.
+    private var notifJob: Job? = null
+    private var connectedAtMs: Long = 0L
+    private var baseRx: Long = 0L
+    private var baseTx: Long = 0L
+    private var lastRx: Long = 0L
+    private var lastTx: Long = 0L
+    private var lastStatsMs: Long = 0L
+    private var rxRate: Long = 0L
+    private var txRate: Long = 0L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -161,7 +175,13 @@ class WolfVpnService : VpnService() {
                     fail("TUN", "ساخت اینترفیس VPN ناموفق بود")
                     return@launch
                 }
+                connectedAtMs = System.currentTimeMillis()
+                baseRx = uidRx(); baseTx = uidTx()
+                lastRx = baseRx; lastTx = baseTx
+                lastStatsMs = connectedAtMs
+                rxRate = 0L; txRate = 0L
                 setState(ConnectionState.Connected)
+                startNotificationUpdater()
                 LogBus.log(LogSource.SYSTEM, "متصل شد 🐺 اینترنت بین‌الملل از تونل رد می‌شود")
                 startSupervisor()
             } catch (e: CancellationException) {
@@ -356,6 +376,8 @@ class WolfVpnService : VpnService() {
 
     /** Reverse-order teardown: hev -> TUN -> Xray -> Aether. */
     private fun teardownAll() {
+        notifJob?.cancel(); notifJob = null
+        connectedAtMs = 0L
         runCatching { tproxy?.TProxyStopService() }
         tproxy = null
         runCatching { tunFd?.close() }
@@ -385,34 +407,116 @@ class WolfVpnService : VpnService() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        // Logo as the notification icon (replaces the default warning
-        // triangle). Android shows the small icon as a monochrome silhouette
-        // in the status bar; the large icon shows the full-color logo in the
-        // notification shade.
+        val disconnectIntent = PendingIntent.getService(
+            this, 1,
+            Intent(this, WolfVpnService::class.java).setAction(ACTION_DISCONNECT),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val fa = getSharedPreferences("settings", MODE_PRIVATE)
+            .getString("language", "fa") != "en"
+        // Full-color logo as the large icon in the notification shade; the
+        // status-bar small icon is a monochrome wolf silhouette vector
+        // (Android uses only the alpha channel there — a color bitmap
+        // renders as a plain white square).
         val logoBitmap = runCatching {
             val b64 = assets.open("logo.webp.b64").bufferedReader().readText()
             val bytes = Base64.decode(b64, Base64.DEFAULT)
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         }.getOrNull()
+        val connected = _state.value is ConnectionState.Connected
+        val durationText = if (connectedAtMs > 0L) {
+            formatDuration(System.currentTimeMillis() - connectedAtMs)
+        } else {
+            ""
+        }
+        val trafficText = if (connected) {
+            val downTotal = (uidRx() - baseRx).coerceAtLeast(0L)
+            val upTotal = (uidTx() - baseTx).coerceAtLeast(0L)
+            if (fa) {
+                "⬇ دانلود ${formatBytes(rxRate)}/s (${formatBytes(downTotal)})" +
+                    "  •  ⬆ آپلود ${formatBytes(txRate)}/s (${formatBytes(upTotal)})"
+            } else {
+                "⬇ Down ${formatBytes(rxRate)}/s (${formatBytes(downTotal)})" +
+                    "  •  ⬆ Up ${formatBytes(txRate)}/s (${formatBytes(upTotal)})"
+            }
+        } else {
+            ""
+        }
+        val bigText = listOf(text, trafficText).filter { it.isNotBlank() }
+            .joinToString("\n")
         val notification: Notification = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("OnlyWolfVPN 🐺")
-            .setContentText(text)
+            .setContentText(if (trafficText.isNotBlank()) trafficText else text)
+            .setStyle(Notification.BigTextStyle().bigText(bigText))
+            .setSmallIcon(R.drawable.ic_stat_wolf)
+            .apply { if (logoBitmap != null) setLargeIcon(logoBitmap) }
+            .setContentIntent(openIntent)
+            .addAction(
+                Notification.Action.Builder(
+                    Icon.createWithResource(this, R.drawable.ic_stat_wolf),
+                    if (fa) "قطع اتصال" else "Disconnect",
+                    disconnectIntent,
+                ).build()
+            )
             .apply {
-                if (logoBitmap != null) {
-                    setSmallIcon(Icon.createWithBitmap(logoBitmap))
-                    setLargeIcon(logoBitmap)
+                if (connectedAtMs > 0L) {
+                    // Live connection timer counting up in the shade.
+                    setWhen(connectedAtMs)
+                    setShowWhen(true)
+                    setUsesChronometer(true)
+                    if (durationText.isNotBlank()) setSubText(durationText)
                 } else {
-                    setSmallIcon(android.R.drawable.stat_sys_warning)
+                    setShowWhen(false)
                 }
             }
-            .setContentIntent(openIntent)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(NOTIF_ID, notification)
         }
+    }
+
+    /** Refresh the notification (timer + traffic) every 2s while connected. */
+    private fun startNotificationUpdater() {
+        notifJob?.cancel()
+        notifJob = scope.launch {
+            while (isActive && _state.value is ConnectionState.Connected) {
+                delay(2_000)
+                val now = System.currentTimeMillis()
+                val rx = uidRx(); val tx = uidTx()
+                val dt = (now - lastStatsMs).coerceAtLeast(1L)
+                rxRate = ((rx - lastRx).coerceAtLeast(0L) * 1000L) / dt
+                txRate = ((tx - lastTx).coerceAtLeast(0L) * 1000L) / dt
+                lastRx = rx; lastTx = tx; lastStatsMs = now
+                // Re-post the foreground notification with fresh stats.
+                startForegroundCompat(_state.value.labelFa)
+            }
+        }
+    }
+
+    private fun uidRx(): Long =
+        TrafficStats.getUidRxBytes(Process.myUid()).let { if (it < 0) 0L else it }
+
+    private fun uidTx(): Long =
+        TrafficStats.getUidTxBytes(Process.myUid()).let { if (it < 0) 0L else it }
+
+    private fun formatBytes(bytes: Long): String = when {
+        bytes >= 1_073_741_824L -> String.format("%.2f GB", bytes / 1_073_741_824.0)
+        bytes >= 1_048_576L -> String.format("%.1f MB", bytes / 1_048_576.0)
+        bytes >= 1024L -> String.format("%.1f KB", bytes / 1024.0)
+        else -> "$bytes B"
+    }
+
+    private fun formatDuration(ms: Long): String {
+        val totalSec = (ms / 1000L).coerceAtLeast(0L)
+        val h = totalSec / 3600
+        val m = (totalSec % 3600) / 60
+        val sec = totalSec % 60
+        return if (h > 0) String.format("%d:%02d:%02d", h, m, sec)
+        else String.format("%02d:%02d", m, sec)
     }
 
     companion object {

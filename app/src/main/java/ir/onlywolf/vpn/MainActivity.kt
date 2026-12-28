@@ -497,7 +497,7 @@ private fun HomeScreen(
     onDelete: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var pingResult by remember { mutableStateOf<String?>(null) }
+    var tunnelPingMs by remember { mutableStateOf<Long?>(null) }
     var pinging by remember { mutableStateOf(false) }
     var profilePings by remember { mutableStateOf<Map<String, Long?>>(emptyMap()) }
     var pingingProfiles by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -514,6 +514,20 @@ private fun HomeScreen(
 
     LaunchedEffect(profiles.map { it.id }) {
         profiles.filter { it.id !in profilePings }.forEach { pingProfile(it) }
+    }
+
+    fun pingTunnel() {
+        if (pinging) return
+        pinging = true
+        scope.launch {
+            tunnelPingMs = WolfVpnService.pingThroughTunnel()
+            pinging = false
+        }
+    }
+
+    LaunchedEffect(state) {
+        if (state is ConnectionState.Connected) pingTunnel()
+        if (state is ConnectionState.Idle) tunnelPingMs = null
     }
 
     Column(
@@ -540,7 +554,43 @@ private fun HomeScreen(
 
         Spacer(Modifier.height(18.dp))
 
-        ConnectButton(state = state, fa = fa, onClick = onConnectClick)
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Box(modifier = Modifier.align(Alignment.Center)) {
+                ConnectButton(state = state, fa = fa, onClick = onConnectClick)
+            }
+            // Small tunnel-ping box at the side of the connect button.
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .align(AbsoluteAlignment.CenterRight)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.chipBg)
+                    .border(1.dp, Cyan.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                    .clickable { pingTunnel() }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    if (fa) "پینگ تونل" else "Tunnel ping",
+                    color = palette.subText,
+                    fontSize = 10.sp,
+                )
+                Text(
+                    when {
+                        pinging -> "…"
+                        tunnelPingMs != null -> "${tunnelPingMs}ms"
+                        else -> "—"
+                    },
+                    color = when {
+                        tunnelPingMs == null -> palette.subText
+                        tunnelPingMs!! < 200 -> Green
+                        tunnelPingMs!! < 600 -> Orange
+                        else -> Red
+                    },
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
 
         Spacer(Modifier.height(12.dp))
 
@@ -578,29 +628,6 @@ private fun HomeScreen(
         }
 
         Spacer(Modifier.height(10.dp))
-
-        OutlinedButton(
-            onClick = {
-                pinging = true
-                pingResult = null
-                scope.launch {
-                    val ms = WolfVpnService.pingThroughTunnel()
-                    pingResult = when {
-                        ms != null && fa -> "پینگ داخل تونل: ${ms}ms"
-                        ms != null -> "In-tunnel ping: ${ms}ms"
-                        fa -> "پینگ ناموفق (تونل وصل نیست؟)"
-                        else -> "Ping failed (tunnel not connected?)"
-                    }
-                    pinging = false
-                }
-            },
-            enabled = !pinging,
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = Cyan),
-            shape = RoundedCornerShape(12.dp),
-        ) {
-            Text(if (pinging) strings.pinging else strings.pingTunnel, fontSize = 13.sp)
-        }
-        pingResult?.let { Text(it, color = palette.subText, fontSize = 12.sp) }
 
         Spacer(Modifier.height(16.dp))
 
