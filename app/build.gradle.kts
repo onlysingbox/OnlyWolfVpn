@@ -297,10 +297,21 @@ val fetchPsiphonEntries by tasks.registering(Exec::class) {
         "bash", "-c", """
         set -euxo pipefail
         mkdir -p app/src/main/assets
-        curl -fsSL -o /tmp/psiphon_server_entries.txt \
-          https://raw.githubusercontent.com/mbm110/MSN-GUARD/a6379f5d060bc7ca48a4c4ee015648afc8c07a05/app/src/main/assets/server_entries.txt
-        echo "6d6d10c4ef8eaf656cb9614513568f40d5590477fc25215507517d51fc6a293e  /tmp/psiphon_server_entries.txt" | sha256sum -c -
-        cp /tmp/psiphon_server_entries.txt app/src/main/assets/psiphon_server_entries.txt
+        ok=0
+        for i in 1 2 3 4 5; do
+          if curl -fsSL --retry 3 -o /tmp/psiphon_server_entries.txt \
+            https://raw.githubusercontent.com/mbm110/MSN-GUARD/a6379f5d060bc7ca48a4c4ee015648afc8c07a05/app/src/main/assets/server_entries.txt \
+            && echo "6d6d10c4ef8eaf656cb9614513568f40d5590477fc25215507517d51fc6a293e  /tmp/psiphon_server_entries.txt" | sha256sum -c -; then
+            ok=1; break
+          fi
+          sleep 5
+        done
+        if [ "${'$'}ok" = 1 ]; then
+          cp /tmp/psiphon_server_entries.txt app/src/main/assets/psiphon_server_entries.txt
+        else
+          echo "::warning::Psiphon server entries fetch failed; Psiphon will use remote server list"
+          : > app/src/main/assets/psiphon_server_entries.txt
+        fi
         wc -l app/src/main/assets/psiphon_server_entries.txt
         """.trimIndent()
     )

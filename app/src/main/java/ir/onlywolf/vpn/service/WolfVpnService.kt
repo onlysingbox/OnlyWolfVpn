@@ -537,8 +537,8 @@ class WolfVpnService : VpnService() {
             assets.open("psiphon_server_entries.txt").bufferedReader().readText()
         }.getOrDefault("")
         if (entries.isBlank()) {
-            LogBus.log(LogSource.PSIPHON, "لیست سرور سایفون در این بیلد نیست")
-            return false
+            LogBus.log(LogSource.PSIPHON,
+                "لیست سرور داخلی سایفون نیست؛ از لیست راه دور سایفون استفاده می‌شود")
         }
         val dir = File(filesDir, "psiphon").apply { mkdirs() }
         val config = org.json.JSONObject()
@@ -559,6 +559,14 @@ class WolfVpnService : VpnService() {
             .put("EstablishTunnelTimeoutSeconds", 300)
             .put("ConnectionWorkerPoolSize", 12)
             .put("EmitDiagnosticNotices", true)
+        val region = getSharedPreferences("settings", MODE_PRIVATE)
+            .getString("psiphon_region", "") ?: ""
+        if (region.isNotBlank()) {
+            config.put("EgressRegion", region)
+            LogBus.log(LogSource.PSIPHON, "کشور خروجی سایفون: $region")
+        } else {
+            LogBus.log(LogSource.PSIPHON, "کشور خروجی سایفون: سریع‌ترین (خودکار)")
+        }
         if (!upstreamUrl.isNullOrBlank()) {
             // Psiphon narrows itself to TCP protocols that can cross an
             // upstream proxy when this is set.
@@ -581,6 +589,15 @@ class WolfVpnService : VpnService() {
             }
             override fun onUpstreamProxyError(message: String) {
                 LogBus.log(LogSource.PSIPHON, "خطای پروکسی بالادستی: $message")
+            }
+            override fun onAvailableEgressRegions(regions: MutableList<String>) {
+                LogBus.log(LogSource.PSIPHON,
+                    "کشورهای موجود سایفون: ${regions.joinToString(",")}")
+                getSharedPreferences("settings", MODE_PRIVATE).edit()
+                    .putString("psiphon_regions", regions.joinToString(",")).apply()
+            }
+            override fun onConnectedServerRegion(region: String) {
+                LogBus.log(LogSource.PSIPHON, "کشور سرور سایفون: $region")
             }
             override fun onExiting() {
                 psiphonConnected = false

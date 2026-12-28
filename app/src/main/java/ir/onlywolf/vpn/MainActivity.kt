@@ -386,6 +386,10 @@ private fun WolfApp() {
     var proxyInsecure by remember { mutableStateOf(prefs.getBoolean("proxy_insecure", false)) }
     var proxySni by remember { mutableStateOf(prefs.getString("proxy_sni", "") ?: "") }
     var proxySocksVersion by remember { mutableStateOf(prefs.getString("proxy_socks_version", "5") ?: "5") }
+    var psiphonRegion by remember { mutableStateOf(prefs.getString("psiphon_region", "") ?: "") }
+    val psiphonRegions = remember {
+        (prefs.getString("psiphon_regions", "") ?: "").split(",").filter { it.isNotBlank() }
+    }
     var peerMasque by remember { mutableStateOf(prefs.getString("aether_peer_masque", "") ?: "") }
     var peerWg by remember { mutableStateOf(prefs.getString("aether_peer_wg", "") ?: "") }
     var bestEndpoint by remember { mutableStateOf(prefs.getString("aether_best_endpoint", "") ?: "") }
@@ -516,6 +520,12 @@ private fun WolfApp() {
                                 },
                                 profiles = profiles,
                                 selectedId = selectedId,
+                                psiphonRegion = psiphonRegion,
+                                psiphonRegions = psiphonRegions,
+                                onPsiphonRegionChange = {
+                                    psiphonRegion = it
+                                    prefs.edit().putString("psiphon_region", it).apply()
+                                },
                                 onAddClick = { showAddDialog = true },
                                 onSelect = { scope.launch { store.select(it) } },
                                 onDelete = { id ->
@@ -1382,6 +1392,9 @@ private fun OutputScreen(
     onEngineChange: (String) -> Unit,
     profiles: List<Profile>,
     selectedId: String?,
+    psiphonRegion: String,
+    psiphonRegions: List<String>,
+    onPsiphonRegionChange: (String) -> Unit,
     onAddClick: () -> Unit,
     onSelect: (String) -> Unit,
     onDelete: (String) -> Unit,
@@ -1427,6 +1440,47 @@ private fun OutputScreen(
                     },
                     color = palette.subText, fontSize = 12.sp,
                 )
+            }
+        }
+        SettingsCard(palette) {
+            Column {
+                Text(
+                    if (fa) "کشور سایفون" else "Psiphon country",
+                    color = palette.text, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (fa) "سریع‌ترین (خودکار) یا کشور خروجی مشخص. ✓ یعنی سایفون گفته این کشور موجود است."
+                    else "Fastest (auto) or a specific egress country. ✓ = Psiphon reported it available.",
+                    color = palette.subText, fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                val countries = listOf(
+                    "" to if (fa) "سریع‌ترین (خودکار)" else "Fastest (auto)",
+                    "AT" to "Austria", "BE" to "Belgium", "BG" to "Bulgaria",
+                    "CA" to "Canada", "CH" to "Switzerland", "CZ" to "Czechia",
+                    "DE" to "Germany", "DK" to "Denmark", "EE" to "Estonia",
+                    "ES" to "Spain", "FI" to "Finland", "FR" to "France",
+                    "GB" to "United Kingdom", "HU" to "Hungary", "IE" to "Ireland",
+                    "IN" to "India", "IT" to "Italy", "JP" to "Japan",
+                    "LV" to "Latvia", "NL" to "Netherlands", "NO" to "Norway",
+                    "PL" to "Poland", "RO" to "Romania", "RS" to "Serbia",
+                    "SE" to "Sweden", "SG" to "Singapore", "SK" to "Slovakia",
+                    "UA" to "Ukraine", "US" to "United States",
+                )
+                countries.chunked(3).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { (code, name) ->
+                            ChoiceChip(
+                                palette,
+                                (if (code.isNotBlank() && code in psiphonRegions) "✓ " else "") +
+                                    if (code.isBlank()) name else "$code $name",
+                                psiphonRegion == code,
+                            ) { onPsiphonRegionChange(code) }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
             }
         }
         SettingsCard(palette) {
