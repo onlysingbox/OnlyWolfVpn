@@ -1,3 +1,4 @@
+import java.io.ByteArrayOutputStream
 import java.util.Base64
 
 // Surface the real build failure as an Actions annotation (full logs are
@@ -320,7 +321,7 @@ tasks.named("preBuild") { dependsOn(fetchPsiphonEntries) }
 
 // Diagnose: run kotlinc directly so compiler errors surface as annotations.
 val diagnoseKotlin by tasks.registering(Exec::class) {
-    val out = java.io.ByteArrayOutputStream()
+    val out = ByteArrayOutputStream()
     standardOutput = out
     errorOutput = out
     isIgnoreExitValue = true
