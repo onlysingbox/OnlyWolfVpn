@@ -1045,7 +1045,14 @@ private fun SettingsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChoiceChip(palette, "MASQUE", aetherProtocol == "masque") { onProtocolChange("masque") }
                     ChoiceChip(palette, "WireGuard", aetherProtocol == "wg") { onProtocolChange("wg") }
-                    ChoiceChip(palette, "Gool", aetherProtocol == "gool") { onProtocolChange("gool") }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip(palette, "WireGuard over MASQUE (Gool)", aetherProtocol == "gool") { onProtocolChange("gool") }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip(palette, "WireGuard in WireGuard (Gool Classic)", aetherProtocol == "gool-classic") { onProtocolChange("gool-classic") }
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(

@@ -112,7 +112,7 @@ class WolfVpnService : VpnService() {
                 val fallback = prefs.getBoolean("aether_fallback", true)
                 val sni = validSni(prefs.getString("aether_sni", "") ?: "")
                 val protocols = if (fallback) {
-                    listOf(chosen) + listOf("masque", "wg", "gool").filter { it != chosen }
+                    listOf(chosen) + listOf("masque", "wg", "gool", "gool-classic").filter { it != chosen }
                 } else {
                     listOf(chosen)
                 }
@@ -132,11 +132,11 @@ class WolfVpnService : VpnService() {
                     // validated tunnel.
                     val timeout = when {
                         protocols.size == 1 -> AETHER_TIMEOUT_MS
-                        protocol == "gool" -> AETHER_GOOL_TIMEOUT_MS
+                        protocol == "gool" || protocol == "gool-classic" -> AETHER_GOOL_TIMEOUT_MS
                         else -> AETHER_FALLBACK_TIMEOUT_MS
                     }
                     val goolRegistrationFailed = {
-                        protocol == "gool" && LogBus.lines.value.takeLast(40).any {
+                        (protocol == "gool" || protocol == "gool-classic") && LogBus.lines.value.takeLast(40).any {
                             it.source == LogSource.AETHER &&
                                 ("registration retry" in it.text ||
                                     "did not answer" in it.text)
@@ -248,7 +248,8 @@ class WolfVpnService : VpnService() {
 
     private fun protocolName(protocol: String): String = when (protocol) {
         "wg" -> "WireGuard"
-        "gool" -> "Gool"
+        "gool" -> "WireGuard over MASQUE (Gool)"
+        "gool-classic" -> "WireGuard in WireGuard (Gool Classic)"
         else -> "MASQUE"
     }
 
@@ -258,6 +259,7 @@ class WolfVpnService : VpnService() {
         val protocolFlag = when (protocol) {
             "wg" -> "--wg"
             "gool" -> "--gool"
+            "gool-classic" -> "--gool-classic"
             else -> "--masque"
         }
         val scanFlag = if (scan in listOf("turbo", "balanced", "thorough", "stealth", "ironclad")) {
@@ -272,7 +274,7 @@ class WolfVpnService : VpnService() {
         )
         // SNI only applies to MASQUE transports (plain MASQUE and Gool's
         // outer MASQUE hop); WireGuard has no TLS ClientHello.
-        if (protocol != "wg") {
+        if (protocol == "masque" || protocol == "gool") {
             command += listOf("--masque-sni", sni)
         }
         aether = CoreProcess(
