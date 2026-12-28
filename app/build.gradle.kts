@@ -69,7 +69,8 @@ android {
         } else {
             System.getenv("VERSION_NAME") ?: "1.0.0"
         }
-        // arm64-v8a + armeabi-v7a (old 32-bit phones), one universal APK.
+        // Two separate APKs (Omid's request, not universal):
+        // arm64-v8a for new phones, armeabi-v7a for old 32-bit phones.
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
@@ -135,6 +136,19 @@ android {
     }
     buildFeatures {
         compose = true
+    }
+    // ABI splits: assembleRelease emits app-arm64-v8a-release.apk and
+    // app-armeabi-v7a-release.apk, no universal APK. Each is roughly
+    // half the universal size. The CI workflow must upload BOTH files
+    // (updated workflow text prepared for Omid to paste, since Muse
+    // cannot push .github/workflows/).
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
+        }
     }
     packaging {
         jniLibs {
