@@ -72,3 +72,28 @@ object XrayConfig {
         return config.toString(2)
     }
 }
+
+    /** Proxy-only engine: local SOCKS inbound -> freedom outbound dialing
+     *  through the first-hop proxy. */
+    fun buildFreedom(firstHopOutboundJson: String): String {
+        val freedom = JSONObject()
+            .put("tag", "proxy").put("protocol", "freedom")
+            .put("streamSettings", JSONObject().put("sockopt",
+                JSONObject().put("dialerProxy", "aether")))
+        val first = JSONObject(firstHopOutboundJson).put("tag", "aether")
+        val inbound = JSONObject()
+            .put("tag", "socks-in").put("listen", "127.0.0.1")
+            .put("port", SOCKS_INBOUND_PORT).put("protocol", "socks")
+            .put("settings", JSONObject().put("auth", "noauth").put("udp", true))
+        return JSONObject()
+            .put("log", JSONObject().put("loglevel", "warning"))
+            .put("inbounds", JSONArray().put(inbound))
+            .put("outbounds", JSONArray().put(freedom).put(first)
+                .put(JSONObject().put("tag", "block").put("protocol", "blackhole")))
+            .put("routing", JSONObject().put("domainStrategy", "AsIs")
+                .put("rules", JSONArray().put(JSONObject()
+                    .put("type", "field")
+                    .put("inboundTag", JSONArray().put("socks-in"))
+                    .put("outboundTag", "proxy"))))
+            .toString(2)
+    }}

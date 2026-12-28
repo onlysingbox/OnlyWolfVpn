@@ -382,6 +382,10 @@ private fun WolfApp() {
     var proxyPort by remember { mutableStateOf(prefs.getString("proxy_port", "") ?: "") }
     var proxyUser by remember { mutableStateOf(prefs.getString("proxy_user", "") ?: "") }
     var proxyPass by remember { mutableStateOf(prefs.getString("proxy_pass", "") ?: "") }
+    var proxyTls by remember { mutableStateOf(prefs.getBoolean("proxy_tls", false)) }
+    var proxyInsecure by remember { mutableStateOf(prefs.getBoolean("proxy_insecure", false)) }
+    var proxySni by remember { mutableStateOf(prefs.getString("proxy_sni", "") ?: "") }
+    var proxySocksVersion by remember { mutableStateOf(prefs.getString("proxy_socks_version", "5") ?: "5") }
     var peerMasque by remember { mutableStateOf(prefs.getString("aether_peer_masque", "") ?: "") }
     var peerWg by remember { mutableStateOf(prefs.getString("aether_peer_wg", "") ?: "") }
     var bestEndpoint by remember { mutableStateOf(prefs.getString("aether_best_endpoint", "") ?: "") }
@@ -472,6 +476,7 @@ private fun WolfApp() {
                                     prefs.edit().putString("aether_protocol", it).apply()
                                 },
                                 proxyEnabled = proxyEnabled,
+                                onOpenSettings = { tab = 2 },
                                 onConnectClick = {
                                     when {
                                         state.isUp || state.isBusy -> {
@@ -547,6 +552,7 @@ private fun WolfApp() {
                                     prefs.edit().putBoolean("aether_fragment", it).apply()
                                 },
                                 proxyEnabled = proxyEnabled,
+                                onOpenSettings = { tab = 2 },
                                 onProxyEnabledChange = {
                                     proxyEnabled = it
                                     prefs.edit().putBoolean("proxy_enabled", it).apply()
@@ -575,6 +581,26 @@ private fun WolfApp() {
                                 onProxyPassChange = {
                                     proxyPass = it
                                     prefs.edit().putString("proxy_pass", it).apply()
+                                },
+                                proxyTls = proxyTls,
+                                onProxyTlsChange = {
+                                    proxyTls = it
+                                    prefs.edit().putBoolean("proxy_tls", it).apply()
+                                },
+                                proxyInsecure = proxyInsecure,
+                                onProxyInsecureChange = {
+                                    proxyInsecure = it
+                                    prefs.edit().putBoolean("proxy_insecure", it).apply()
+                                },
+                                proxySni = proxySni,
+                                onProxySniChange = {
+                                    proxySni = it
+                                    prefs.edit().putString("proxy_sni", it.trim()).apply()
+                                },
+                                proxySocksVersion = proxySocksVersion,
+                                onProxySocksVersionChange = {
+                                    proxySocksVersion = it
+                                    prefs.edit().putString("proxy_socks_version", it).apply()
                                 },
                                 peerMasque = peerMasque,
                                 onPeerMasqueChange = {
@@ -722,6 +748,7 @@ private fun HomeScreen(
     aetherProtocol: String,
     onAetherProtocolChange: (String) -> Unit,
     proxyEnabled: Boolean,
+    onOpenSettings: () -> Unit,
     onConnectClick: () -> Unit,
     onAddClick: () -> Unit,
     onSelect: (String) -> Unit,
@@ -742,6 +769,7 @@ private fun HomeScreen(
         }
     }
     var pingingProfiles by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pageDialog by remember { mutableStateOf<String?>(null) }
 
     fun pingProfile(profile: Profile) {
         if (profile.id in pingingProfiles) return
@@ -836,7 +864,10 @@ private fun HomeScreen(
                     ),
                     selected = aetherProtocol,
                     enabled = !state.isBusy && !state.isUp,
-                    onSelect = onAetherProtocolChange,
+                    onSelect = { picked ->
+                        onAetherProtocolChange(picked)
+                        onOpenSettings()
+                    },
                 )
                 ConnectButton(state = state, fa = fa, onClick = onConnectClick)
                 OvalSelector(
@@ -846,10 +877,20 @@ private fun HomeScreen(
                         OvalOption("psiphon", "Ψ", "Psiphon"),
                         OvalOption("tor", "🧅", "Tor"),
                         OvalOption("aether", "⬢", "Aether"),
+                        OvalOption("proxy", "⇄", "Proxy"),
                     ),
                     selected = engine,
                     enabled = !state.isBusy && !state.isUp,
-                    onSelect = onEngineChange,
+                    onSelect = { picked ->
+                        onEngineChange(picked)
+                        // Tapping an oval option opens its page:
+                        // Xray -> profiles, Psiphon/Tor -> info page,
+                        // Aether/Proxy -> their settings page.
+                        when (picked) {
+                            "xray", "psiphon", "tor" -> pageDialog = picked
+                            else -> onOpenSettings()
+                        }
+                    },
                 )
             }
         }
@@ -1089,6 +1130,73 @@ private fun HomeScreen(
             }
         }
     }
+
+    // Page opened by tapping an oval option.
+    when (pageDialog) {
+        "xray" -> AlertDialog(
+            onDismissRequest = { pageDialog = null },
+            title = { Text(if (fa) "پروفایل‌های Xray" else "Xray profiles") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (profiles.isEmpty()) {
+                        Text(if (fa) "پروفایلی نیست؛ با + کانفیگ اضافه کن."
+                            else "No profiles yet; add a config with +.")
+                    }
+                    profiles.forEach { profile ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable { onSelect(profile.id); pageDialog = null },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(if (profile.id == selectedId) "✓ " else "○ ",
+                                color = Cyan, fontSize = 16.sp)
+                            Column {
+                                Text(profile.name, fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold)
+                                Text(profile.protocol.uppercase(),
+                                    color = Cyan, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { pageDialog = null; onAddClick() }) {
+                    Text(if (fa) "افزودن کانفیگ" else "Add config")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pageDialog = null }) {
+                    Text(if (fa) "بستن" else "Close")
+                }
+            },
+        )
+        "psiphon", "tor" -> AlertDialog(
+            onDismissRequest = { pageDialog = null },
+            title = { Text(if (pageDialog == "psiphon") "Psiphon" else "Tor") },
+            text = {
+                Text(
+                    if (pageDialog == "psiphon") {
+                        if (fa) "اول هاپ اول (Aether یا پروکسی) وصل می‌شود، بعد سایفون از داخل آن و TUN آخر. کانفیگ Xray لازم نیست."
+                        else "First hop (Aether or proxy) connects first, then Psiphon through it, TUN last. No Xray config needed."
+                    } else {
+                        if (fa) "اول هاپ اول (Aether یا پروکسی) وصل می‌شود، بعد تور از داخل آن و TUN آخر. کانفیگ Xray لازم نیست؛ تور کندتر است."
+                        else "First hop (Aether or proxy) connects first, then Tor through it, TUN last. No Xray config needed; Tor is slower."
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { pageDialog = null; onOpenSettings() }) {
+                    Text(if (fa) "تنظیمات" else "Settings")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pageDialog = null }) {
+                    Text(if (fa) "بستن" else "Close")
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -1283,6 +1391,14 @@ private fun SettingsScreen(
     onProxyUserChange: (String) -> Unit,
     proxyPass: String,
     onProxyPassChange: (String) -> Unit,
+    proxyTls: Boolean,
+    onProxyTlsChange: (Boolean) -> Unit,
+    proxyInsecure: Boolean,
+    onProxyInsecureChange: (Boolean) -> Unit,
+    proxySni: String,
+    onProxySniChange: (String) -> Unit,
+    proxySocksVersion: String,
+    onProxySocksVersionChange: (String) -> Unit,
     peerMasque: String,
     onPeerMasqueChange: (String) -> Unit,
     peerWg: String,
@@ -1467,6 +1583,58 @@ private fun SettingsScreen(
                             label = { Text(if (fa) "رمز (اختیاری)" else "Password (optional)") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (proxyType == "socks5") {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            if (fa) "نسخه SOCKS" else "SOCKS version",
+                            color = palette.text, fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ChoiceChip(palette, "SOCKS4", proxySocksVersion == "4") { onProxySocksVersionChange("4") }
+                            ChoiceChip(palette, "SOCKS4a", proxySocksVersion == "4a") { onProxySocksVersionChange("4a") }
+                            ChoiceChip(palette, "SOCKS5", proxySocksVersion == "5") { onProxySocksVersionChange("5") }
+                        }
+                    } else {
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                if (fa) "TLS (HTTPS)" else "TLS (HTTPS)",
+                                color = palette.text, fontSize = 14.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(
+                                checked = proxyType == "https" || proxyTls,
+                                onCheckedChange = {
+                                    onProxyTlsChange(it)
+                                    onProxyTypeChange(if (it) "https" else "http")
+                                },
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                if (fa) "Insecure (بدون بررسی گواهی)" else "Insecure (skip cert verify)",
+                                color = palette.text, fontSize = 14.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(checked = proxyInsecure, onCheckedChange = onProxyInsecureChange)
+                        }
+                        OutlinedTextField(
+                            value = proxySni,
+                            onValueChange = { onProxySniChange(it.filter { c -> !c.isWhitespace() }) },
+                            placeholder = { Text(if (fa) "مثل www.google.com" else "e.g. www.google.com") },
+                            label = { Text("TLS SNI") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }

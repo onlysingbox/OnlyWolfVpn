@@ -187,7 +187,7 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.kotlinx.coroutines.android)
     // Tor daemon (libtor.so executable, both ABIs) and Psiphon tunnel-core.
-    implementation("info.guardianproject:tor-android:0.4.9.11")
+    implementation("info.guardianproject:tor-android:0.4.9.5")
     implementation("ca.psiphon:psiphontunnel:2.0.41")
     testImplementation(libs.junit)
     testImplementation(libs.org.json)
