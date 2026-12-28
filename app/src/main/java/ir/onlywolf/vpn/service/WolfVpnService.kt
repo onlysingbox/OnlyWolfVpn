@@ -19,6 +19,9 @@ import android.util.Base64
 import ir.onlywolf.vpn.core.ConnectionState
 import ir.onlywolf.vpn.core.CoreProcess
 import ir.onlywolf.vpn.core.EndpointParser
+import ir.onlywolf.vpn.core.FirstHopProxy
+import ir.onlywolf.vpn.core.ProxyBridge
+import ir.onlywolf.vpn.core.ProxySettings
 import ir.onlywolf.vpn.core.LogBus
 import ir.onlywolf.vpn.core.LogSource
 import ir.onlywolf.vpn.core.SocksProbe
@@ -131,60 +134,22 @@ class WolfVpnService : VpnService() {
     @Volatile private var psiphonConnected = false
     @Volatile private var psiphonSocksPort = 0
     private var firstHopProxy: ProxySettings? = null
-
-    data class ProxySettings(
-        val type: String, val host: String, val port: Int,
-        val user: String, val pass: String,
-        val tls: Boolean = false, val insecure: Boolean = false,
-        val sni: String = "", val socksVersion: String = "5",
-    ) {
-        val useTls: Boolean get() = type == "https" || tls
-        fun url(): String {
-            val auth = if (user.isNotBlank()) {
-                java.net.URLEncoder.encode(user, "UTF-8") + ":" +
-                    java.net.URLEncoder.encode(pass, "UTF-8") + "@"
-            } else ""
-            val scheme = when {
-                type == "socks5" -> if (socksVersion == "5") "socks5" else "socks4"
-                useTls -> "https"
-                else -> "http"
-            }
-            return "$scheme://$auth$host:$port"
-        }
-        /** Xray outbound for this proxy (dialerProxy target). */
-        fun xrayOutboundJson(): String {
-            val server = org.json.JSONObject()
-                .put("address", host).put("port", port)
-            if (user.isNotBlank()) {
-                server.put("users", org.json.JSONArray().put(
-                    org.json.JSONObject().put("user", user).put("pass", pass)))
-            }
-            val out = org.json.JSONObject()
-                .put("protocol", if (type == "socks5") "socks" else "http")
-                .put("settings", org.json.JSONObject().put(
-                    "servers", org.json.JSONArray().put(server)))
-            if (useTls) {
-                out.put("streamSettings", org.json.JSONObject()
-                    .put("security", "tls")
-                    .put("tlsSettings", org.json.JSONObject()
-                        .put("serverName", sni.ifBlank { host })
-                        .put("allowInsecure", insecure)))
-            }
-            return out.toString()
-        }
-    }
+    private var proxyBridge: ProxyBridge? = null
 
     private fun readProxySettings(
         prefs: android.content.SharedPreferences,
     ): ProxySettings? {
         if (!prefs.getBoolean("proxy_enabled", false)) return null
         val type = prefs.getString("proxy_type", "socks5") ?: "socks5"
-        val host = (prefs.getString("proxy_host", "") ?: "").trim()
-        val port = (prefs.getString("proxy_port", "") ?: "").trim().toIntOrNull()
+        val (host, embeddedPort) = FirstHopProxy.normalizeHost(
+            prefs.getString("proxy_host", "") ?: "")
+        val port = FirstHopProxy.normalizePort(
+            prefs.getString("proxy_port", "") ?: "") ?: embeddedPort
         if (host.isBlank() || port == null || port !in 1..65535 ||
             type !in listOf("http", "https", "socks5")) {
             LogBus.log(LogSource.PROXY,
-                "پروکسی اول فعال است ولی تنظیماتش کامل نیست (نوع/هاست/پورت)")
+                "پروکسی اول فعال است ولی تنظیماتش کامل نیست (نوع=$type هاست=«$host» پورت=$port)؛ " +
+                    "در تب ورودی هاست و پورت را چک کن")
             return null
         }
         return ProxySettings(type, host, port,
@@ -196,98 +161,16 @@ class WolfVpnService : VpnService() {
             socksVersion = prefs.getString("proxy_socks_version", "5") ?: "5")
     }
 
-    /** Real-traffic test through the first-hop proxy itself. */
-    private suspend fun probeFirstHopProxy(proxy: ProxySettings): Boolean =
-        kotlinx.coroutines.withContext(Dispatchers.IO) {
-            try {
-                val socket: java.net.Socket = if (proxy.useTls) {
-                    val factory = if (proxy.insecure) {
-                        val tm = arrayOf<javax.net.ssl.TrustManager>(
-                            object : javax.net.ssl.X509TrustManager {
-                                override fun checkClientTrusted(
-                                    c: Array<java.security.cert.X509Certificate>, a: String) {}
-                                override fun checkServerTrusted(
-                                    c: Array<java.security.cert.X509Certificate>, a: String) {}
-                                override fun getAcceptedIssuers() =
-                                    emptyArray<java.security.cert.X509Certificate>()
-                            })
-                        javax.net.ssl.SSLContext.getInstance("TLS").apply {
-                            init(null, tm, java.security.SecureRandom())
-                        }.socketFactory
-                    } else {
-                        javax.net.ssl.SSLSocketFactory.getDefault()
-                            as javax.net.ssl.SSLSocketFactory
-                    }
-                    factory.createSocket().also {
-                        it.connect(java.net.InetSocketAddress(proxy.host, proxy.port), 10_000)
-                        val ssl = it as javax.net.ssl.SSLSocket
-                        if (!proxy.insecure) {
-                            ssl.sslParameters = ssl.sslParameters.apply {
-                                endpointIdentificationAlgorithm = "HTTPS"
-                                serverNames = listOf(
-                                    javax.net.ssl.SNIHostName(
-                                        proxy.sni.ifBlank { proxy.host }))
-                            }
-                        } else if (proxy.sni.isNotBlank()) {
-                            ssl.sslParameters = ssl.sslParameters.apply {
-                                serverNames = listOf(
-                                    javax.net.ssl.SNIHostName(proxy.sni))
-                            }
-                        }
-                        ssl.startHandshake()
-                    }
-                } else {
-                    java.net.Socket().also {
-                        it.connect(java.net.InetSocketAddress(proxy.host, proxy.port), 10_000)
-                    }
-                }
-                socket.soTimeout = 10_000
-                val out = socket.getOutputStream()
-                val inp = socket.getInputStream()
-                val ok = if (proxy.type == "socks5" && proxy.socksVersion != "5") {
-                    // SOCKS4/4a CONNECT to 1.1.1.1:443.
-                    val user = proxy.user.toByteArray()
-                    out.write(byteArrayOf(4, 1, 1, -69, 1, 1, 1, 1) + user +
-                        byteArrayOf(0)); out.flush()
-                    val r = ByteArray(8); val n = inp.read(r)
-                    n >= 2 && r[1].toInt() == 90
-                } else if (proxy.type == "socks5") {
-                    // SOCKS5 greeting + CONNECT to 1.1.1.1:443.
-                    if (proxy.user.isNotBlank()) {
-                        out.write(byteArrayOf(5, 2, 0, 2)); out.flush()
-                        val r = ByteArray(2); inp.read(r)
-                        if (r[1].toInt() == 2) {
-                            val u = proxy.user.toByteArray()
-                            val pw = proxy.pass.toByteArray()
-                            out.write(byteArrayOf(1, u.size.toByte()) + u +
-                                byteArrayOf(pw.size.toByte()) + pw); out.flush()
-                            inp.read(ByteArray(2))
-                        }
-                    } else {
-                        out.write(byteArrayOf(5, 1, 0)); out.flush()
-                        inp.read(ByteArray(2))
-                    }
-                    out.write(byteArrayOf(5, 1, 0, 1, 1, 1, 1, 1, 1, -69)); out.flush()
-                    val r = ByteArray(10); val n = inp.read(r)
-                    n >= 2 && r[1].toInt() == 0
-                } else {
-                    val auth = if (proxy.user.isNotBlank()) {
-                        "Proxy-Authorization: Basic " + android.util.Base64.encodeToString(
-                            "${proxy.user}:${proxy.pass}".toByteArray(),
-                            android.util.Base64.NO_WRAP) + "\r\n"
-                    } else ""
-                    out.write(("CONNECT 1.1.1.1:443 HTTP/1.1\r\n" +
-                        "Host: 1.1.1.1:443\r\n$auth\r\n").toByteArray()); out.flush()
-                    val buf = ByteArray(256); val n = inp.read(buf)
-                    n > 0 && String(buf, 0, n).contains(" 200")
-                }
-                runCatching { socket.close() }
-                ok
-            } catch (e: Exception) {
-                LogBus.log(LogSource.PROXY, "تست پروکسی اول ناموفق: ${e.message}")
-                false
-            }
-        }
+    /** Xray first-hop outbound: always the local bridge SOCKS5. */
+    private fun bridgeOutboundJson(): String =
+        org.json.JSONObject()
+            .put("protocol", "socks")
+            .put("settings", org.json.JSONObject().put(
+                "servers", org.json.JSONArray().put(
+                    org.json.JSONObject()
+                        .put("address", "127.0.0.1")
+                        .put("port", FirstHopProxy.BRIDGE_PORT))))
+            .toString()
 
     private fun connect(outboundJson: String) {
         lastOutboundJson = outboundJson
@@ -345,18 +228,36 @@ class WolfVpnService : VpnService() {
         var upstreamUrl: String? = null // for Psiphon/Tor
         if (proxy != null) {
             setState(ConnectionState.StartingProxy)
+            LogBus.log(LogSource.PROXY,
+                "هاپ اول: ${proxy.describe()} — تست ترافیک واقعی…")
+            var probeError: String? = null
             var proxyOk = false
             for (attempt in 0 until 3) {
-                if (probeFirstHopProxy(proxy)) { proxyOk = true; break }
+                probeError = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    FirstHopProxy.probe(proxy) {
+                        LogBus.log(LogSource.PROXY, it)
+                    }
+                }
+                if (probeError == null) { proxyOk = true; break }
                 LogBus.log(LogSource.PROXY, "پروکسی اول جواب نداد (${attempt + 1}/3)")
-                delay(2_000)
+                if (attempt < 2) delay(2_000)
             }
             if (!proxyOk) {
-                if (!tunHeld) fail("Proxy", "پروکسی اول وصل نشد؛ تنظیمات پروکسی را چک کن")
+                if (!tunHeld) fail("Proxy",
+                    "پروکسی اول وصل نشد: ${probeError?.lineSequence()?.firstOrNull() ?: ""}")
                 return false
             }
+            // Local SOCKS5 bridge: every engine dials this, the bridge
+            // speaks HTTP/HTTPS/SOCKS4/4a/5 to the user's proxy.
+            proxyBridge?.stop()
+            val bridge = ProxyBridge(proxy) { LogBus.log(LogSource.PROXY, it) }
+            if (!bridge.start()) {
+                if (!tunHeld) fail("Proxy", "پل محلی پروکسی ساخته نشد")
+                return false
+            }
+            proxyBridge = bridge
             LogBus.log(LogSource.PROXY, "پروکسی اول وصل و تست ترافیک موفق بود")
-            upstreamUrl = proxy.url()
+            upstreamUrl = "socks5://127.0.0.1:${FirstHopProxy.BRIDGE_PORT}"
         } else {
             setState(ConnectionState.StartingAether)
             if (!startAetherStage(prefs)) {
@@ -374,7 +275,7 @@ class WolfVpnService : VpnService() {
                     return false
                 }
                 setState(ConnectionState.StartingXray)
-                startXray(outboundJson, proxy?.xrayOutboundJson())
+                startXray(outboundJson, if (proxy != null) bridgeOutboundJson() else null)
                 finalSocksPort = XrayConfig.SOCKS_INBOUND_PORT
                 if (!awaitTraffic(finalSocksPort, XRAY_TIMEOUT_MS) {
                         xray?.isAlive == true &&
@@ -424,7 +325,7 @@ class WolfVpnService : VpnService() {
             }
             "proxy" -> {
                 setState(ConnectionState.StartingProxy)
-                startXrayFreedom(proxy!!.xrayOutboundJson())
+                startXrayFreedom(bridgeOutboundJson())
                 finalSocksPort = XrayConfig.SOCKS_INBOUND_PORT
                 if (!awaitTraffic(finalSocksPort, XRAY_TIMEOUT_MS) {
                         xray?.isAlive == true
@@ -648,27 +549,12 @@ class WolfVpnService : VpnService() {
     private fun startTor(proxy: ProxySettings?, bridgeOverride: String? = null) {
         val dir = File(filesDir, "tor").apply { mkdirs() }
         val torrc = File(dir, "torrc")
-        val upstream = when {
-            proxy == null ->
-                "Socks5Proxy 127.0.0.1:${XrayConfig.AETHER_SOCKS_PORT}\n"
-            proxy.type == "socks5" && proxy.socksVersion != "5" ->
-                "Socks4Proxy ${proxy.host}:${proxy.port}\n"
-            proxy.type == "socks5" -> buildString {
-                append("Socks5Proxy ${proxy.host}:${proxy.port}\n")
-                if (proxy.user.isNotBlank()) {
-                    append("Socks5ProxyUsername ${proxy.user}\n")
-                    append("Socks5ProxyPassword ${proxy.pass}\n")
-                }
-            }
-            else -> buildString {
-                // Tor's HTTPSProxy speaks HTTP CONNECT; for an HTTPS
-                // (TLS-wrapped) proxy Tor cannot wrap TLS itself, so it
-                // is passed as-is and will fail visibly in the log.
-                append("HTTPSProxy ${proxy.host}:${proxy.port}\n")
-                if (proxy.user.isNotBlank()) {
-                    append("HTTPSProxyAuthenticator ${proxy.user}:${proxy.pass}\n")
-                }
-            }
+        val upstream = if (proxy == null) {
+            "Socks5Proxy 127.0.0.1:${XrayConfig.AETHER_SOCKS_PORT}\n"
+        } else {
+            // Through the local bridge: Tor itself cannot do HTTPS-TLS
+            // or SOCKS4-auth proxies, the bridge can.
+            "Socks5Proxy 127.0.0.1:${FirstHopProxy.BRIDGE_PORT}\n"
         }
         val torRegion = getSharedPreferences("settings", MODE_PRIVATE)
             .getString("tor_region", "") ?: ""
@@ -710,7 +596,7 @@ class WolfVpnService : VpnService() {
             buildString {
                 append("UseBridges 1\n")
                 append("ClientTransportPlugin obfs4,meek_lite,snowflake socks5 127.0.0.1:")
-                append(if (proxy != null && proxy.type == "socks5") proxy.port
+                append(if (proxy != null) FirstHopProxy.BRIDGE_PORT
                        else XrayConfig.AETHER_SOCKS_PORT)
                 append(" exec ${ptBin.absolutePath}\n")
                 bridgeLines.forEach { append("Bridge $it\n") }
@@ -1489,6 +1375,7 @@ class WolfVpnService : VpnService() {
         tor?.stop(); tor = null
         runCatching { psiphon?.stop() }; psiphon = null
         psiphonConnected = false
+        proxyBridge?.stop(); proxyBridge = null
         aether?.stop(); aether = null
     }
 
