@@ -26,7 +26,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -329,7 +331,11 @@ private fun WolfApp() {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Brush.verticalGradient(palette.bg)),
+                        .background(Brush.verticalGradient(palette.bg))
+                        // targetSdk 35 is edge-to-edge: keep content below
+                        // the status bar; BottomBar adds navigationBarsPadding
+                        // so the tabs sit above the system navigation bar.
+                        .statusBarsPadding(),
                 ) {
                     Box(modifier = Modifier.weight(1f)) {
                         when (tab) {
@@ -446,6 +452,7 @@ private fun BottomBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(palette.barBg)
+                .navigationBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
