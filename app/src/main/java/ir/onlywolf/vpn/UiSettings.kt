@@ -866,7 +866,7 @@ fun LogsScreen(palette: Palette, strings: Strings, fa: Boolean) {
  * JSON). Returns elapsed ms, or -1 when unreachable / timed out. The app is
  * excluded from its own TUN, so this measures the direct path to the server.
  */
-private suspend fun tcpPingMs(profile: Profile): Long = withContext(Dispatchers.IO) {
+suspend fun tcpPingMs(profile: Profile): Long = withContext(Dispatchers.IO) {
     val hostPort = runCatching {
         val settings = JSONObject(profile.outboundJson).getJSONObject("settings")
         val server = when {

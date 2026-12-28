@@ -71,7 +71,6 @@ object XrayConfig {
                 .put("queryStrategy", "UseIPv4"))
         return config.toString(2)
     }
-}
 
     /** Proxy-only engine: local SOCKS inbound -> freedom outbound dialing
      *  through the first-hop proxy. */

@@ -350,7 +350,6 @@ private fun WolfApp() {
                                     prefs.edit().putBoolean("aether_fragment", it).apply()
                                 },
                                 proxyEnabled = proxyEnabled,
-                                onOpenSettings = { tab = 1 },
                                 onProxyEnabledChange = {
                                     proxyEnabled = it
                                     prefs.edit().putBoolean("proxy_enabled", it).apply()
