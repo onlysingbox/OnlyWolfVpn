@@ -192,6 +192,15 @@ private data class Strings(
     val splitSearch: String,
     val splitNone: String,
     val splitReconnect: String,
+    val endpointTitle: String,
+    val endpointHint: String,
+    val masqueEndpoint: String,
+    val wgEndpoint: String,
+    val findBest: String,
+    val findBestHint: String,
+    val bestEndpoint: String,
+    val useBest: String,
+    val endpointInvalid: String,
 )
 
 private val FaStrings = Strings(
@@ -233,13 +242,22 @@ private val FaStrings = Strings(
     sniHint = "خالی = پیش‌فرض www.cloudflare.com؛ مثلاً consumer-masque.cloudflareclient.com",
     sniInvalid = "SNI معتبر نیست؛ فقط نام دامنه بنویس",
     masqueTransport = "ترنسپورت MASQUE",
-    transportHint = "H3 روی QUIC/UDP و H2 روی TCP/TLS؛ اگه H3 وصل نشد H2 رو امتحان کن",
+    transportHint = "Nothing یعنی پیش‌فرض خود Aether (برای WireGuard و بقیه که H2/H3 نمی‌خوان). H3 روی QUIC/UDP و H2 روی TCP/TLS؛ اگه H3 وصل نشد H2 رو امتحان کن",
     fragment = "فرگمنت TLS (فقط H2)",
     splitTunnel = "اسپلیت تونل (فقط اپ‌های انتخابی)",
     splitHint = "فقط اپ‌هایی که تیک می‌زنی از فیلترشکن عبور می‌کنن؛ بقیه با اینترنت عادی و بدون فیلترشکن کار می‌کنن",
     splitSearch = "جستجوی اپ…",
     splitNone = "هیچ اپی انتخاب نشده؛ همه اپ‌ها از فیلترشکن عبور می‌کنن",
     splitReconnect = "تغییر انتخاب‌ها بعد از قطع و وصل دوباره اعمال می‌شه",
+    endpointTitle = "اندپوینت Aether (Find Best Endpoint)",
+    endpointHint = "خالی = Aether خودش اسکن می‌کنه. اندپوینت ثابت به شکل ip:port بنویس، مثلاً 162.159.199.1:443 برای MASQUE و 162.159.192.1:2408 برای WireGuard",
+    masqueEndpoint = "اندپوینت MASQUE (ip:port)",
+    wgEndpoint = "اندپوینت WireGuard (ip:port)",
+    findBest = "Find Best Endpoint — پیدا کردن بهترین اندپوینت",
+    findBestHint = "اسکن رو روی ironclad می‌ذاره و دفعه بعد که وصل بشی، Aether از نو اسکن می‌کنه و بهترین اندپوینت رو پیدا و ذخیره می‌کنه؛ بعد می‌تونی با دکمه زیر ثابتش کنی",
+    bestEndpoint = "بهترین اندپوینت پیدا‌شده",
+    useBest = "ثابت کردن این اندپوینت",
+    endpointInvalid = "فرمت درست ip:port هست",
 )
 
 private val EnStrings = Strings(
@@ -281,13 +299,22 @@ private val EnStrings = Strings(
     sniHint = "Empty = default www.cloudflare.com; e.g. consumer-masque.cloudflareclient.com",
     sniInvalid = "Invalid SNI; enter a hostname only",
     masqueTransport = "MASQUE transport",
-    transportHint = "H3 is QUIC/UDP, H2 is TCP/TLS; if H3 fails try H2",
+    transportHint = "Nothing = Aether default (for WireGuard etc. that need no H2/H3). H3 is QUIC/UDP, H2 is TCP/TLS; if H3 fails try H2",
     fragment = "TLS fragmentation (H2 only)",
     splitTunnel = "Split tunnel (selected apps only)",
     splitHint = "Only checked apps go through the VPN; other apps use direct internet normally",
     splitSearch = "Search apps…",
     splitNone = "No apps selected; all apps will go through the VPN",
     splitReconnect = "Selection changes apply after reconnecting",
+    endpointTitle = "Aether endpoint (Find Best Endpoint)",
+    endpointHint = "Empty = Aether scans itself. Fixed endpoint as ip:port, e.g. 162.159.199.1:443 for MASQUE, 162.159.192.1:2408 for WireGuard",
+    masqueEndpoint = "MASQUE endpoint (ip:port)",
+    wgEndpoint = "WireGuard endpoint (ip:port)",
+    findBest = "Find Best Endpoint",
+    findBestHint = "Sets scan to ironclad; next connect Aether rescans from scratch, finds and saves the best endpoint, then you can pin it below",
+    bestEndpoint = "Best endpoint found",
+    useBest = "Pin this endpoint",
+    endpointInvalid = "Use ip:port format",
 )
 
 private fun stateLabel(state: ConnectionState, fa: Boolean): String = when (state) {
@@ -329,6 +356,10 @@ private fun WolfApp() {
     var aetherSni by remember { mutableStateOf(prefs.getString("aether_sni", "") ?: "") }
     var aetherTransport by remember { mutableStateOf(prefs.getString("aether_transport", "h3") ?: "h3") }
     var aetherFragment by remember { mutableStateOf(prefs.getBoolean("aether_fragment", false)) }
+    var peerMasque by remember { mutableStateOf(prefs.getString("aether_peer_masque", "") ?: "") }
+    var peerWg by remember { mutableStateOf(prefs.getString("aether_peer_wg", "") ?: "") }
+    var bestEndpoint by remember { mutableStateOf(prefs.getString("aether_best_endpoint", "") ?: "") }
+    var bestProtocol by remember { mutableStateOf(prefs.getString("aether_best_protocol", "") ?: "") }
     var splitTunnel by remember { mutableStateOf(prefs.getBoolean("split_tunnel", false)) }
     var splitApps by remember {
         mutableStateOf(prefs.getStringSet("split_apps", emptySet())?.toSet() ?: emptySet())
@@ -468,6 +499,34 @@ private fun WolfApp() {
                                 onFragmentChange = {
                                     aetherFragment = it
                                     prefs.edit().putBoolean("aether_fragment", it).apply()
+                                },
+                                peerMasque = peerMasque,
+                                onPeerMasqueChange = {
+                                    peerMasque = it
+                                    prefs.edit().putString("aether_peer_masque", it.trim()).apply()
+                                },
+                                peerWg = peerWg,
+                                onPeerWgChange = {
+                                    peerWg = it
+                                    prefs.edit().putString("aether_peer_wg", it.trim()).apply()
+                                },
+                                bestEndpoint = bestEndpoint,
+                                bestProtocol = bestProtocol,
+                                onFindBest = {
+                                    aetherScan = "ironclad"
+                                    prefs.edit()
+                                        .putString("aether_scan", "ironclad")
+                                        .putBoolean("aether_find_best", true)
+                                        .apply()
+                                },
+                                onUseBest = {
+                                    if (bestProtocol == "wg" || bestProtocol == "gool-classic") {
+                                        peerWg = bestEndpoint
+                                        prefs.edit().putString("aether_peer_wg", bestEndpoint).apply()
+                                    } else {
+                                        peerMasque = bestEndpoint
+                                        prefs.edit().putString("aether_peer_masque", bestEndpoint).apply()
+                                    }
                                 },
                                 splitTunnel = splitTunnel,
                                 onSplitTunnelChange = {
@@ -1023,6 +1082,14 @@ private fun SettingsScreen(
     onTransportChange: (String) -> Unit,
     aetherFragment: Boolean,
     onFragmentChange: (Boolean) -> Unit,
+    peerMasque: String,
+    onPeerMasqueChange: (String) -> Unit,
+    peerWg: String,
+    onPeerWgChange: (String) -> Unit,
+    bestEndpoint: String,
+    bestProtocol: String,
+    onFindBest: () -> Unit,
+    onUseBest: () -> Unit,
     splitTunnel: Boolean,
     onSplitTunnelChange: (Boolean) -> Unit,
     splitApps: Set<String>,
@@ -1162,6 +1229,7 @@ private fun SettingsScreen(
                     fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip(palette, "Nothing", aetherTransport == "none") { onTransportChange("none") }
                     ChoiceChip(palette, "HTTP/3 (H3)", aetherTransport == "h3") { onTransportChange("h3") }
                     ChoiceChip(palette, "HTTP/2 (H2)", aetherTransport == "h2") { onTransportChange("h2") }
                 }
@@ -1204,6 +1272,59 @@ private fun SettingsScreen(
             }
         }
 
+
+        SettingsCard(palette) {
+            Column {
+                Text(strings.endpointTitle, color = palette.text, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text(strings.endpointHint, color = palette.subText, fontSize = 12.sp)
+                Spacer(Modifier.height(10.dp))
+                val peerRegex = Regex("^\\d{1,3}(\\.\\d{1,3}){3}:\\d{1,5}$")
+                OutlinedTextField(
+                    value = peerMasque,
+                    onValueChange = { onPeerMasqueChange(it.filter { c -> !c.isWhitespace() }) },
+                    label = { Text(strings.masqueEndpoint) },
+                    placeholder = { Text("162.159.199.1:443") },
+                    singleLine = true,
+                    isError = peerMasque.isNotBlank() && !peerRegex.matches(peerMasque.trim()),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = peerWg,
+                    onValueChange = { onPeerWgChange(it.filter { c -> !c.isWhitespace() }) },
+                    label = { Text(strings.wgEndpoint) },
+                    placeholder = { Text("162.159.192.1:2408") },
+                    singleLine = true,
+                    isError = peerWg.isNotBlank() && !peerRegex.matches(peerWg.trim()),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if ((peerMasque.isNotBlank() && !peerRegex.matches(peerMasque.trim())) ||
+                    (peerWg.isNotBlank() && !peerRegex.matches(peerWg.trim()))) {
+                    Text(strings.endpointInvalid, color = Red, fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 6.dp))
+                }
+                Spacer(Modifier.height(12.dp))
+                Button(onClick = onFindBest, modifier = Modifier.fillMaxWidth()) {
+                    Text(strings.findBest)
+                }
+                Text(strings.findBestHint, color = palette.subText, fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 6.dp))
+                if (bestEndpoint.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "${strings.bestEndpoint}: $bestEndpoint" +
+                            if (bestProtocol.isNotBlank()) " ($bestProtocol)" else "",
+                        color = palette.text, fontSize = 14.sp,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(onClick = onUseBest, modifier = Modifier.fillMaxWidth()) {
+                        Text(strings.useBest)
+                    }
+                }
+            }
+        }
 
         SettingsCard(palette) {
             Column {

@@ -111,7 +111,7 @@ class WolfVpnService : VpnService() {
                 val scan = prefs.getString("aether_scan", "turbo") ?: "turbo"
                 val fallback = prefs.getBoolean("aether_fallback", true)
                 val sni = validSni(prefs.getString("aether_sni", "") ?: "")
-                val transport = if (prefs.getString("aether_transport", "h3") == "h2") "h2" else "h3"
+                val transport = prefs.getString("aether_transport", "h3")?.takeIf { it in listOf("h2","h3","none") } ?: "h3"
                 val fragment = prefs.getBoolean("aether_fragment", false)
                 val protocols = if (fallback) {
                     listOf(chosen) + listOf("masque", "wg", "gool", "gool-classic").filter { it != chosen }
@@ -122,7 +122,7 @@ class WolfVpnService : VpnService() {
                 for ((index, protocol) in protocols.withIndex()) {
                     LogBus.log(
                         LogSource.SYSTEM,
-                        "تلاش Aether با پروتکل ${protocolName(protocol)} و اسکن $scan و SNI=$sni و ترنسپورت ${transport.uppercase()}" + if (transport == "h2" && fragment) " + Fragment" else "" +
+                        "تلاش Aether با پروتکل ${protocolName(protocol)} و اسکن $scan و SNI=$sni و ترنسپورت ${if (transport=="none") "Nothing (پیش‌فرض Aether)" else transport.uppercase()}" + if (transport == "h2" && fragment) " + Fragment" else "" +
                             if (protocols.size > 1) " (${index + 1}/${protocols.size})" else "",
                     )
                     startAether(protocol, scan, sni, transport, fragment)
@@ -153,6 +153,7 @@ class WolfVpnService : VpnService() {
                             LogSource.SYSTEM,
                             "Aether با پروتکل ${protocolName(protocol)} وصل شد",
                         )
+                        saveBestEndpoint(protocol)
                         aetherOk = true
                         break
                     }
@@ -283,18 +284,93 @@ class WolfVpnService : VpnService() {
                 if (fragment) command += "--fragment"
             }
         }
+        // Manual / found endpoint (Find Best Endpoint in Settings):
+        // --peer for MASQUE (and Gool outer hop), --wg-peer for
+        // WireGuard (and Gool Classic outer hop). Empty = Aether scans.
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        val peerKey = if (protocol == "masque" || protocol == "gool") {
+            "aether_peer_masque"
+        } else {
+            "aether_peer_wg"
+        }
+        val peer = validPeer(prefs.getString(peerKey, "") ?: "")
+        if (peer != null) {
+            command += listOf(
+                if (protocol == "masque" || protocol == "gool") "--peer" else "--wg-peer",
+                peer,
+            )
+            LogBus.log(LogSource.SYSTEM, "اندپوینت ثابت Aether: $peer")
+        }
+        // Find Best Endpoint: force a fresh scan once (ignore cached
+        // last-good gateway), then clear the flag.
+        if (prefs.getBoolean("aether_find_best", false)) {
+            command += "--no-quick-reconnect"
+            prefs.edit().putBoolean("aether_find_best", false).apply()
+            LogBus.log(LogSource.SYSTEM, "Find Best Endpoint: اسکن تازه برای بهترین اندپوینت…")
+        } else {
+            command += "--quick-reconnect"
+        }
+        val env = mutableMapOf(
+            "HOME" to dir.absolutePath,
+            "TMPDIR" to cacheDir.absolutePath,
+        )
+        if (protocol == "masque" || protocol == "gool") {
+            env["AETHER_MASQUE_SNI"] = sni
+            // Nothing: set no transport env at all -> Aether default.
+            if (transport == "h2") {
+                env["AETHER_MASQUE_HTTP2"] = "1"
+                env["AETHER_MASQUE_H2_FRAGMENT"] = if (fragment) "1" else "0"
+            } else if (transport == "h3") {
+                env["AETHER_MASQUE_HTTP2"] = "0"
+            }
+        }
         aether = CoreProcess(
             source = LogSource.AETHER,
             command = command,
             workDir = dir,
-            env = mapOf(
-                "HOME" to dir.absolutePath,
-                "TMPDIR" to cacheDir.absolutePath,
-                "AETHER_MASQUE_SNI" to sni,
-                "AETHER_MASQUE_HTTP2" to if (transport == "h2") "1" else "0",
-                "AETHER_MASQUE_H2_FRAGMENT" to if (transport == "h2" && fragment) "1" else "0",
-            ),
+            env = env,
         ).also { it.start(scope) }
+    }
+
+    private fun validPeer(raw: String): String? {
+        val v = raw.trim()
+        val m = Regex("^(\\d{1,3}(\\.\\d{1,3}){3}):(\\d{1,5})$").matchEntire(v) ?: return null
+        val port = m.groupValues[3].toIntOrNull() ?: return null
+        if (port !in 1..65535) return null
+        if (v.substringBefore(':').split('.').any { (it.toIntOrNull() ?: 999) > 255 }) return null
+        return v
+    }
+
+    /** Record the endpoint Aether actually connected to (from its logs
+     *  or *-lastconn.toml cache) so Settings can show/save it. */
+    private fun saveBestEndpoint(protocol: String) {
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        val peerKey = if (protocol == "masque" || protocol == "gool") {
+            "aether_peer_masque"
+        } else {
+            "aether_peer_wg"
+        }
+        val manual = validPeer(prefs.getString(peerKey, "") ?: "")
+        val fromLogs = LogBus.lines.value.takeLast(120).asReversed().firstNotNullOfOrNull { line ->
+            if (line.source != LogSource.AETHER) null
+            else Regex("(\\d{1,3}(\\.\\d{1,3}){3}:\\d{1,5})")
+                .findAll(line.text).map { it.value }
+                .firstOrNull { validPeer(it) != null && !it.startsWith("127.") }
+        }
+        val fromCache = runCatching {
+            File(filesDir, "aether").listFiles()
+                ?.filter { it.name.contains("lastconn") }
+                ?.firstNotNullOfOrNull { f ->
+                    Regex("(\\d{1,3}(\\.\\d{1,3}){3}:\\d{1,5})")
+                        .find(f.readText())?.value?.takeIf { validPeer(it) != null }
+                }
+        }.getOrNull()
+        val best = manual ?: fromLogs ?: fromCache ?: return
+        prefs.edit()
+            .putString("aether_best_endpoint", best)
+            .putString("aether_best_protocol", protocol)
+            .apply()
+        LogBus.log(LogSource.SYSTEM, "بهترین اندپوینت پیدا شد: $best (${protocolName(protocol)})")
     }
 
     private fun startXray(outboundJson: String) {
