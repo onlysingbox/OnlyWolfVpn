@@ -116,49 +116,6 @@ android {
                 storeType = "PKCS12"
             }
         }
-        // Diagnostic (no secret values): report via Actions annotation
-        // whether the decoded keystore loads with the supplied password
-        // and contains the alias, so a bad paste is identifiable from the
-        // run page without access to full logs.
-        if (packagingRelease && System.getenv("GITHUB_ACTIONS") == "true") {
-            val ksPath = System.getenv("KEYSTORE_PATH")?.trim().orEmpty()
-            val ksPass = System.getenv("KEYSTORE_PASSWORD")?.trim().orEmpty()
-            val alias = System.getenv("KEY_ALIAS")?.trim()
-                ?.takeIf { it.isNotEmpty() } ?: "onlywolf"
-            val keyPass = System.getenv("KEY_PASSWORD")?.trim().orEmpty()
-            val diag = try {
-                val ks = java.security.KeyStore.getInstance("PKCS12")
-                java.io.FileInputStream(ksPath).use { ks.load(it, ksPass.toCharArray()) }
-                val hasAlias = ks.containsAlias(alias)
-                val keyOk = if (hasAlias) {
-                    try {
-                        ks.getKey(alias, keyPass.toCharArray()) != null
-                    } catch (e: Exception) {
-                        false
-                    }
-                } else {
-                    false
-                }
-                "load=ok aliasPresent=$hasAlias keyUnlock=$keyOk"
-            } catch (e: Exception) {
-                "load=fail (${e.javaClass.simpleName}: ${e.message})"
-            }
-            println(
-                "::error::KEYSTORE_DIAG $diag ksFileBytes=" +
-                    "${java.io.File(ksPath).length()} storePassLen=${ksPass.length} " +
-                    "keyPassLen=${keyPass.length} aliasLen=${alias.length}"
-            )
-            if (!diag.startsWith("load=ok") || diag.contains("aliasPresent=false") ||
-                diag.contains("keyUnlock=false")
-            ) {
-                throw GradleException(
-                    "KEYSTORE_DIAG $diag ksFileBytes=${java.io.File(ksPath).length()} " +
-                        "storePassLen=${ksPass.length} keyPassLen=${keyPass.length} " +
-                        "aliasLen=${alias.length}: a signing secret value is corrupted " +
-                        "(likely a truncated phone paste). Re-paste the secrets."
-                )
-            }
-        }
     }
 
     buildTypes {

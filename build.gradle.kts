@@ -8,7 +8,7 @@ gradle.buildFinished {
                 .append(cause.message).append(" | ")
             cause = cause.cause
         }
-        println("::error::BUILD_FAILURE " + sb.toString().take(1800))
+        println("::error::BUILD_FAILURE " + sb.toString().replace("\n", " ").take(1800))
     }
 }
 
