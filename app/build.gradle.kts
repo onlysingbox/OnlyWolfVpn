@@ -231,16 +231,36 @@ val fetchArmv7Cores by tasks.registering(Exec::class) {
         cd - > /dev/null
         install -m 755 "${'$'}work/libxray.so" "${'$'}out/libxray.so"
 
-        # --- hev-socks5-tunnel armeabi-v7a with NDK ---
+        # --- hev-socks5-tunnel (tun2socks) with NDK, BOTH ABIs ---
+        # Upstream Application.mk pins APP_PLATFORM=android-29 and
+        # Android.mk adds -mfpu=neon for armeabi-v7a. On old 32-bit
+        # phones (Android 7/8/9, some without NEON) that lib fails to
+        # load / SIGILLs at the TUN stage and crashed the app. Build
+        # for android-24 (our minSdk) and drop the NEON requirement.
+        # Rebuild arm64 too, replacing the workflow-built android-29
+        # copy, so old arm64 Android 7 phones work as well.
         git clone https://github.com/heiher/hev-socks5-tunnel.git "${'$'}work/hev-src"
         git -C "${'$'}work/hev-src" checkout b6a06542a08ab274074513228b8cb59bb03411eb
         git -C "${'$'}work/hev-src" submodule update --init --recursive
-        "${'$'}ndk/ndk-build" -C "${'$'}work/hev-src" \
-          NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk \
-          NDK_APPLICATION_MK=Application.mk APP_ABI=armeabi-v7a \
-          APP_CFLAGS="-O3 -DPKGNAME=ir/onlywolf/vpn/service"
+        sed -i 's/-mfpu=neon//g' "${'$'}work/hev-src/Android.mk"
+        for abi in armeabi-v7a arm64-v8a; do
+          "${'$'}ndk/ndk-build" -C "${'$'}work/hev-src" \
+            NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk \
+            NDK_APPLICATION_MK=Application.mk APP_ABI="${'$'}abi" \
+            APP_PLATFORM=android-24 \
+            APP_CFLAGS="-O3 -DPKGNAME=ir/onlywolf/vpn/service"
+        done
         install -m 755 "${'$'}work/hev-src/libs/armeabi-v7a/libhev-socks5-tunnel.so" \
           "${'$'}out/libhev-socks5-tunnel.so"
+        mkdir -p app/src/main/jniLibs/arm64-v8a
+        install -m 755 "${'$'}work/hev-src/libs/arm64-v8a/libhev-socks5-tunnel.so" \
+          app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so
+        # Fail the build if the TUN lib is not really API 24 (0x18).
+        for f in "${'$'}out/libhev-socks5-tunnel.so" \
+                 app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so; do
+          readelf -n "${'$'}f" | grep -A1 NT_VERSION | grep -q 'description data: 18 00 00 00' \
+            || { echo "::error::hev lib not android-24: ${'$'}f"; readelf -n "${'$'}f"; exit 1; }
+        done
 
         file "${'$'}out"/*.so
         ls -la "${'$'}out"

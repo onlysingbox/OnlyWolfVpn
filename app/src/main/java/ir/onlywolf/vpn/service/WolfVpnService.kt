@@ -312,7 +312,11 @@ class WolfVpnService : VpnService() {
                 // already tore everything down and set Idle. Don't turn a
                 // cancellation into an Error state via fail().
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // UnsatisfiedLinkError (native lib load failure on old
+                // 32-bit devices) is an Error, not an Exception; catching
+                // only Exception let it crash the whole app at TUN stage.
+                LogBus.log(LogSource.SYSTEM, "connect failed: ${e.javaClass.name}: ${e.message}")
                 fail("اتصال", e.message ?: e.javaClass.simpleName)
             }
         }
@@ -839,9 +843,30 @@ class WolfVpnService : VpnService() {
     }
 
     private fun startTun(): Boolean {
+        return try {
+            startTunInternal()
+        } catch (e: Throwable) {
+            // Native load/JNI failures (UnsatisfiedLinkError etc.) must
+            // surface as a TUN error in log/UI, never crash the app.
+            LogBus.log(
+                LogSource.TUN,
+                "TUN failed: ${e.javaClass.name}: ${e.message}",
+            )
+            runCatching { tunFd?.close() }
+            tunFd = null
+            tproxy = null
+            false
+        }
+    }
+
+    private fun startTunInternal(): Boolean {
+        // Jumbo MTU can make establish() fail on old devices; use a
+        // conservative MTU before Android 10.
+        val mtu = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) 1500 else 8500
+        LogBus.log(LogSource.TUN, "starting TUN mtu=$mtu sdk=${Build.VERSION.SDK_INT}")
         val builder = Builder()
             .setSession("OnlyWolfVpn")
-            .setMtu(8500)
+            .setMtu(mtu)
             .addAddress(TUN_IPV4, 30)
             .addRoute("0.0.0.0", 0)
             // Route IPv6 into the TUN too so it cannot leak around the VPN
@@ -882,7 +907,7 @@ class WolfVpnService : VpnService() {
             """
             tunnel:
               name: tun0
-              mtu: 8500
+              mtu: $mtu
               ipv4: $TUN_IPV4
               ipv6: '$TUN_IPV6'
               icmp: 'off'
