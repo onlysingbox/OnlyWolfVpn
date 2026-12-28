@@ -5,7 +5,9 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.TrafficStats
 import android.net.VpnService
+import android.os.Process
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.util.Base64
@@ -56,6 +58,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -499,6 +502,8 @@ private fun HomeScreen(
     val scope = rememberCoroutineScope()
     var tunnelPingMs by remember { mutableStateOf<Long?>(null) }
     var pinging by remember { mutableStateOf(false) }
+    var downRate by remember { mutableStateOf(0L) }
+    var upRate by remember { mutableStateOf(0L) }
     var profilePings by remember { mutableStateOf<Map<String, Long?>>(emptyMap()) }
     var pingingProfiles by remember { mutableStateOf<Set<String>>(emptySet()) }
 
@@ -530,6 +535,27 @@ private fun HomeScreen(
         if (state is ConnectionState.Idle) tunnelPingMs = null
     }
 
+    // Live upload/download rates (same TrafficStats uid source as the
+    // notification; cores run under the app uid).
+    LaunchedEffect(state) {
+        if (state !is ConnectionState.Connected) {
+            downRate = 0L; upRate = 0L
+            return@LaunchedEffect
+        }
+        fun rx() = TrafficStats.getUidRxBytes(Process.myUid()).let { if (it < 0) 0L else it }
+        fun tx() = TrafficStats.getUidTxBytes(Process.myUid()).let { if (it < 0) 0L else it }
+        var lastRx = rx(); var lastTx = tx(); var lastMs = System.currentTimeMillis()
+        while (true) {
+            delay(2_000)
+            val now = System.currentTimeMillis()
+            val curRx = rx(); val curTx = tx()
+            val dt = (now - lastMs).coerceAtLeast(1L)
+            downRate = ((curRx - lastRx).coerceAtLeast(0L) * 1000L) / dt
+            upRate = ((curTx - lastTx).coerceAtLeast(0L) * 1000L) / dt
+            lastRx = curRx; lastTx = curTx; lastMs = now
+        }
+    }
+
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -554,40 +580,43 @@ private fun HomeScreen(
 
         Spacer(Modifier.height(18.dp))
 
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Box(modifier = Modifier.align(Alignment.Center)) {
-                ConnectButton(state = state, fa = fa, onClick = onConnectClick)
-            }
-            // Small tunnel-ping box at the side of the connect button.
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .align(AbsoluteAlignment.CenterRight)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(palette.chipBg)
-                    .border(1.dp, Cyan.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-                    .clickable { pingTunnel() }
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+        ConnectButton(state = state, fa = fa, onClick = onConnectClick)
+
+        Spacer(Modifier.height(10.dp))
+
+        // Three small boxes: right = download, middle = tunnel ping,
+        // left = upload (forced LTR so positions stay as requested).
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    if (fa) "پینگ تونل" else "Tunnel ping",
-                    color = palette.subText,
-                    fontSize = 10.sp,
+                StatBox(
+                    label = if (fa) "⬆ آپلود" else "⬆ Upload",
+                    value = "${formatRate(upRate)}/s",
+                    palette = palette,
                 )
-                Text(
-                    when {
+                StatBox(
+                    label = if (fa) "پینگ تونل" else "Tunnel ping",
+                    value = when {
                         pinging -> "…"
                         tunnelPingMs != null -> "${tunnelPingMs}ms"
                         else -> "—"
                     },
-                    color = when {
+                    palette = palette,
+                    valueColor = when {
                         tunnelPingMs == null -> palette.subText
                         tunnelPingMs!! < 200 -> Green
                         tunnelPingMs!! < 600 -> Orange
                         else -> Red
                     },
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+                    onClick = { pingTunnel() },
+                )
+                StatBox(
+                    label = if (fa) "⬇ دانلود" else "⬇ Download",
+                    value = "${formatRate(downRate)}/s",
+                    palette = palette,
                 )
             }
         }
@@ -767,6 +796,34 @@ private fun HomeScreen(
             }
         }
     }
+}
+
+@Composable
+private fun StatBox(
+    label: String,
+    value: String,
+    palette: Palette,
+    valueColor: Color = Cyan,
+    onClick: (() -> Unit)? = null,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.chipBg)
+            .border(1.dp, Cyan.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+        Text(label, color = palette.subText, fontSize = 10.sp)
+        Text(value, color = valueColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+private fun formatRate(bytesPerSec: Long): String = when {
+    bytesPerSec >= 1_048_576L -> String.format("%.1f MB", bytesPerSec / 1_048_576.0)
+    bytesPerSec >= 1024L -> String.format("%.1f KB", bytesPerSec / 1024.0)
+    else -> "$bytesPerSec B"
 }
 
 @Composable
