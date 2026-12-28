@@ -71,7 +71,15 @@ android {
         // a different debug key, so debug-signed releases cannot install
         // over each other ("package appears to be invalid"). Fail loudly
         // instead so a missing KEYSTORE_BASE64 secret is obvious.
-        if (System.getenv("GITHUB_ACTIONS") == "true" &&
+        // Only guard release packaging: the workflow decodes the keystore
+        // after unit tests, so KEYSTORE_PATH is legitimately unset during
+        // testReleaseUnitTest even when the secrets exist.
+        val packagingRelease = gradle.startParameter.taskNames.any {
+            it.contains("assembleRelease") || it.contains("bundleRelease") ||
+                it.contains("packageRelease")
+        }
+        if (packagingRelease &&
+            System.getenv("GITHUB_ACTIONS") == "true" &&
             System.getenv("KEYSTORE_PATH").isNullOrBlank()
         ) {
             throw GradleException(
