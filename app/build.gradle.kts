@@ -369,3 +369,28 @@ val buildLyrebird by tasks.registering(Exec::class) {
     )
 }
 tasks.named("preBuild") { dependsOn(buildLyrebird) }
+
+// Tor GeoIP data (country exit selection), fetched at build time.
+val fetchTorGeoip by tasks.registering(Exec::class) {
+    val outs = listOf("geoip", "geoip6").map {
+        layout.projectDirectory.file("src/main/assets/$it").asFile
+    }
+    outputs.files(outs)
+    onlyIf { outs.any { !it.exists() || it.length() == 0L } }
+    workingDir = rootProject.projectDir
+    commandLine(
+        "bash", "-c", """
+        set -euxo pipefail
+        mkdir -p app/src/main/assets
+        for f in geoip geoip6; do
+          curl -fsSL --retry 3 -o "app/src/main/assets/${'$'}f" \
+            "https://gitlab.torproject.org/tpo/core/tor/-/raw/main/src/config/${'$'}f" || \
+          curl -fsSL --retry 3 -o "app/src/main/assets/${'$'}f" \
+            "https://raw.githubusercontent.com/torproject/tor/main/src/config/${'$'}f"
+          test -s "app/src/main/assets/${'$'}f"
+        done
+        wc -l app/src/main/assets/geoip app/src/main/assets/geoip6
+        """.trimIndent()
+    )
+}
+tasks.named("preBuild") { dependsOn(fetchTorGeoip) }

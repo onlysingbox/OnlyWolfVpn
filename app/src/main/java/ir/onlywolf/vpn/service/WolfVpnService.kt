@@ -394,12 +394,30 @@ class WolfVpnService : VpnService() {
             }
             "tor" -> {
                 setState(ConnectionState.StartingTor)
-                startTor(proxy)
                 finalSocksPort = TOR_SOCKS_PORT
-                if (!awaitTraffic(finalSocksPort, TOR_TIMEOUT_MS) {
+                // Selected bridge first; if bootstrap stalls (WARP exit
+                // often cannot reach plain guards), automatically retry
+                // obfs4 then meek through the same first hop.
+                val chosen = prefs.getString("tor_bridge", "none") ?: "none"
+                val attempts = (listOf(chosen) + listOf("obfs4", "meek", "none"))
+                    .distinct()
+                var torOk = false
+                for ((i, bridge) in attempts.withIndex()) {
+                    LogBus.log(LogSource.TOR,
+                        "تلاش تور ${i + 1}/${attempts.size}: پل=$bridge")
+                    startTor(proxy, bridge)
+                    torOk = awaitTraffic(finalSocksPort, TOR_ATTEMPT_MS,
+                        probeTimeoutMs = 15_000) {
                         tor?.isAlive == true &&
                             (proxy != null || aether?.isAlive == true)
-                    }) {
+                    }
+                    if (torOk) break
+                    LogBus.log(LogSource.TOR,
+                        "تلاش تور با پل=$bridge جواب نداد؛ تلاش بعدی…")
+                    tor?.stop(); tor = null
+                    delay(2_000)
+                }
+                if (!torOk) {
                     if (!tunHeld) fail("Tor", "تور از داخل هاپ اول وصل نشد")
                     return false
                 }
@@ -627,7 +645,7 @@ class WolfVpnService : VpnService() {
 
     // ---- Tor engine (instead of Xray) ----
 
-    private fun startTor(proxy: ProxySettings?) {
+    private fun startTor(proxy: ProxySettings?, bridgeOverride: String? = null) {
         val dir = File(filesDir, "tor").apply { mkdirs() }
         val torrc = File(dir, "torrc")
         val upstream = when {
@@ -667,8 +685,9 @@ class WolfVpnService : VpnService() {
         // for. PT binary is lyrebird (obfs4/meek_lite/snowflake),
         // built in CI as liblyrebird.so. The PT must also go through
         // the first hop, hence the socks5 proxy in the plugin line.
-        val torBridge = getSharedPreferences("settings", MODE_PRIVATE)
-            .getString("tor_bridge", "none") ?: "none"
+        val torBridge = bridgeOverride
+            ?: getSharedPreferences("settings", MODE_PRIVATE)
+                .getString("tor_bridge", "none") ?: "none"
         val bridgeLines = when (torBridge) {
             "obfs4" -> listOf(
                 "obfs4 192.95.36.142:443 CDF2E852BF539B82BD10E27E9115A31734E378C2 cert=qUVQ0srL1JI/vO6V6m/24anYXiJD3QP2HgzUKQtQ7GRqqUvs7P+tG43RtAqdhLOALP7DJQ iat-mode=1",
@@ -702,18 +721,51 @@ class WolfVpnService : VpnService() {
             else LogBus.log(LogSource.TOR, "پل تور: ندارد (مستقیم از هاپ اول)")
             ""
         }
-        torrc.writeText(
-            bridges + exitNodes +
+        // Stale guard pinning from a failed bootstrap can keep Tor
+        // retrying unreachable guards forever; drop state, keep cache.
+        runCatching { File(dir, "state").delete() }
+        runCatching { File(dir, "lock").delete() }
+        // GeoIP data: without it ExitNodes {us} cannot resolve and
+        // country selection silently fails.
+        val geoLines = buildString {
+            for ((asset, opt) in listOf("geoip" to "GeoIPFile",
+                    "geoip6" to "GeoIPv6File")) {
+                val f = File(dir, asset)
+                if (!f.exists() || f.length() == 0L) {
+                    runCatching {
+                        assets.open(asset).use { input ->
+                            f.outputStream().use { input.copyTo(it) }
+                        }
+                    }
+                }
+                if (f.exists() && f.length() > 0) {
+                    append("$opt ${f.absolutePath}\n")
+                } else {
+                    LogBus.log(LogSource.TOR, "هشدار: فایل $asset نیست")
+                }
+            }
+        }
+        val torrcText = bridges + exitNodes + geoLines +
             "SocksPort 127.0.0.1:$TOR_SOCKS_PORT\n" +
                 "DataDirectory ${dir.absolutePath}\n" +
                 "ClientOnly 1\n" +
+                // First hop (Aether/WARP) is IPv4; IPv6 guard attempts
+                // through it stall bootstrap.
+                "ClientUseIPv4 1\n" +
+                "ClientUseIPv6 0\n" +
+                "CircuitBuildTimeout 60\n" +
+                "LearnCircuitBuildTimeout 0\n" +
                 "Log notice stdout\n" +
                 upstream
-        )
+        torrc.writeText(torrcText)
+        LogBus.log(LogSource.TOR, "torrc:\n" + torrcText.replace(
+            Regex("(?i)(password|authenticator) \\S+"), "$1 ***"))
         LogBus.log(LogSource.TOR, "شروع تور؛ هاپ اول: " +
             (proxy?.let { "${it.type.uppercase()} ${it.host}:${it.port}" }
                 ?: "Aether SOCKS5"))
         val bin = File(applicationInfo.nativeLibraryDir, "libtor.so")
+        LogBus.log(LogSource.TOR,
+            "libtor: ${bin.absolutePath} exists=${bin.exists()} size=${bin.length()}")
         tor = CoreProcess(
             source = LogSource.TOR,
             command = listOf(bin.absolutePath, "-f", torrc.absolutePath),
@@ -1637,7 +1689,7 @@ class WolfVpnService : VpnService() {
         private const val SCAN_SOCKS_PORT = 1821
         private const val SCAN_TIMEOUT_MS = 300_000L
         private const val TOR_SOCKS_PORT = 9050
-        private const val TOR_TIMEOUT_MS = 600_000L
+        private const val TOR_ATTEMPT_MS = 180_000L
         private const val PSIPHON_SOCKS_PORT = 10809
         private const val PSIPHON_TIMEOUT_MS = 300_000L
 
