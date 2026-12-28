@@ -59,3 +59,4 @@ Android VpnService (TUN)
 این پروژه تحت **AGPL-3.0-or-later** منتشر می‌شود (به‌خاطر هسته Aether). جزئیات لایسنس هسته‌ها در [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#licenses) آمده است.
 
 > نسخه‌های Release با کلید ثابت امضا می‌شوند تا آپدیت روی نسخه قبلی نصب شود.
+
