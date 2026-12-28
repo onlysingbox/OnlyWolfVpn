@@ -387,6 +387,7 @@ private fun WolfApp() {
     var proxySni by remember { mutableStateOf(prefs.getString("proxy_sni", "") ?: "") }
     var proxySocksVersion by remember { mutableStateOf(prefs.getString("proxy_socks_version", "5") ?: "5") }
     var psiphonRegion by remember { mutableStateOf(prefs.getString("psiphon_region", "") ?: "") }
+    var torRegion by remember { mutableStateOf(prefs.getString("tor_region", "") ?: "") }
     val psiphonRegions = remember {
         (prefs.getString("psiphon_regions", "") ?: "").split(",").filter { it.isNotBlank() }
     }
@@ -525,6 +526,11 @@ private fun WolfApp() {
                                 onPsiphonRegionChange = {
                                     psiphonRegion = it
                                     prefs.edit().putString("psiphon_region", it).apply()
+                                },
+                                torRegion = torRegion,
+                                onTorRegionChange = {
+                                    torRegion = it
+                                    prefs.edit().putString("tor_region", it).apply()
                                 },
                                 onAddClick = { showAddDialog = true },
                                 onSelect = { scope.launch { store.select(it) } },
@@ -1395,6 +1401,8 @@ private fun OutputScreen(
     psiphonRegion: String,
     psiphonRegions: List<String>,
     onPsiphonRegionChange: (String) -> Unit,
+    torRegion: String,
+    onTorRegionChange: (String) -> Unit,
     onAddClick: () -> Unit,
     onSelect: (String) -> Unit,
     onDelete: (String) -> Unit,
@@ -1477,6 +1485,43 @@ private fun OutputScreen(
                                     if (code.isBlank()) name else "$code $name",
                                 psiphonRegion == code,
                             ) { onPsiphonRegionChange(code) }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+        }
+        SettingsCard(palette) {
+            Column {
+                Text(
+                    if (fa) "کشور خروجی تور" else "Tor exit country",
+                    color = palette.text, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (fa) "خودکار یا کشور مشخص (ExitNodes). کشور مشخص ممکن است اتصال را کندتر کند."
+                    else "Auto or a specific exit country (ExitNodes). A specific country may be slower.",
+                    color = palette.subText, fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                val torCountries = listOf(
+                    "" to if (fa) "خودکار" else "Auto",
+                    "de" to "Germany", "nl" to "Netherlands", "fr" to "France",
+                    "gb" to "United Kingdom", "us" to "United States",
+                    "ca" to "Canada", "ch" to "Switzerland", "se" to "Sweden",
+                    "no" to "Norway", "fi" to "Finland", "at" to "Austria",
+                    "be" to "Belgium", "es" to "Spain", "it" to "Italy",
+                    "pl" to "Poland", "cz" to "Czechia", "ro" to "Romania",
+                    "jp" to "Japan", "sg" to "Singapore", "au" to "Australia",
+                )
+                torCountries.chunked(3).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { (code, name) ->
+                            ChoiceChip(
+                                palette,
+                                if (code.isBlank()) name else "${code.uppercase()} $name",
+                                torRegion == code,
+                            ) { onTorRegionChange(code) }
                         }
                     }
                     Spacer(Modifier.height(8.dp))

@@ -655,7 +655,17 @@ class WolfVpnService : VpnService() {
                 }
             }
         }
+        val torRegion = getSharedPreferences("settings", MODE_PRIVATE)
+            .getString("tor_region", "") ?: ""
+        val exitNodes = if (torRegion.isNotBlank()) {
+            LogBus.log(LogSource.TOR, "کشور خروجی تور: $torRegion")
+            "ExitNodes {$torRegion}\nStrictNodes 1\n"
+        } else {
+            LogBus.log(LogSource.TOR, "کشور خروجی تور: خودکار (سریع‌ترین مسیر)")
+            ""
+        }
         torrc.writeText(
+            exitNodes +
             "SocksPort 127.0.0.1:$TOR_SOCKS_PORT\n" +
                 "DataDirectory ${dir.absolutePath}\n" +
                 "ClientOnly 1\n" +
