@@ -320,6 +320,9 @@ val fetchPsiphonEntries by tasks.registering(Exec::class) {
 tasks.named("preBuild") { dependsOn(fetchPsiphonEntries) }
 
 // Diagnose: run kotlinc directly so compiler errors surface as annotations.
+val diagnoseCp by configurations.creating
+dependencies { diagnoseCp("org.jetbrains.kotlin:kotlin-compiler-embeddable:2.1.21")
+    diagnoseCp("org.jetbrains.kotlin:kotlin-compose-compiler-plugin-embeddable:2.1.21") }
 val diagnoseKotlin by tasks.registering(Exec::class) {
     val out = ByteArrayOutputStream()
     standardOutput = out
@@ -328,10 +331,9 @@ val diagnoseKotlin by tasks.registering(Exec::class) {
     doFirst {
         val cp = configurations.getByName("releaseCompileClasspath").files
         val androidJar = File(android.sdkDirectory, "platforms/android-35/android.jar")
-        val composePlugin = cp.firstOrNull { it.name.contains("compose-compiler") }
-        val compilerJar = cp.firstOrNull { it.name.startsWith("kotlin-compiler-embeddable") }
-            ?: File(gradle.gradleUserHomeDir, "caches").walkTopDown()
-                .firstOrNull { it.name.startsWith("kotlin-compiler-embeddable") }
+        val diagFiles = configurations.getByName("diagnoseCp").files
+        val composePlugin = diagFiles.firstOrNull { it.name.contains("compose-compiler") }
+        val compilerJar = diagFiles.firstOrNull { it.name.startsWith("kotlin-compiler-embeddable") }
         val sources = fileTree("src/main/java") { include("**/*.kt") }.files
         val args = mutableListOf(
             "java", "-cp", compilerJar?.absolutePath ?: "",
@@ -344,7 +346,7 @@ val diagnoseKotlin by tasks.registering(Exec::class) {
         }
         args += sources.map { it.absolutePath }
         commandLine(args)
-        println("::warning::DIAG compilerJar=$compilerJar composePlugin=$composePlugin sources=${sources.size}")
+        println("::error::DIAG compilerJar=$compilerJar composePlugin=$composePlugin sources=${sources.size}")
     }
     doLast {
         val text = out.toString()
