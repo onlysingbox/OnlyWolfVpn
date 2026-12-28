@@ -505,6 +505,14 @@ private fun HomeScreen(
     var downRate by remember { mutableStateOf(0L) }
     var upRate by remember { mutableStateOf(0L) }
     var profilePings by remember { mutableStateOf<Map<String, Long?>>(emptyMap()) }
+    val connectedAtMs by WolfVpnService.connectedAtMsFlow.collectAsState()
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(state, connectedAtMs) {
+        while (state is ConnectionState.Connected && connectedAtMs > 0L) {
+            nowMs = System.currentTimeMillis()
+            delay(1_000)
+        }
+    }
     var pingingProfiles by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     fun pingProfile(profile: Profile) {
@@ -581,6 +589,22 @@ private fun HomeScreen(
         Spacer(Modifier.height(18.dp))
 
         ConnectButton(state = state, fa = fa, onClick = onConnectClick)
+
+        if (state is ConnectionState.Connected && connectedAtMs > 0L) {
+            val totalSec = ((nowMs - connectedAtMs).coerceAtLeast(0L)) / 1000
+            val timerText = if (totalSec >= 3600) {
+                String.format("%d:%02d:%02d", totalSec / 3600, (totalSec % 3600) / 60, totalSec % 60)
+            } else {
+                String.format("%02d:%02d", totalSec / 60, totalSec % 60)
+            }
+            Text(
+                if (fa) "⏱ مدت اتصال: $timerText" else "⏱ Connected: $timerText",
+                color = Green,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
 
         Spacer(Modifier.height(10.dp))
 

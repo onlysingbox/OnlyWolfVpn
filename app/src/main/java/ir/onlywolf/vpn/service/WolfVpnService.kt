@@ -176,6 +176,7 @@ class WolfVpnService : VpnService() {
                     return@launch
                 }
                 connectedAtMs = System.currentTimeMillis()
+                _connectedAtMs.value = connectedAtMs
                 baseRx = uidRx(); baseTx = uidTx()
                 lastRx = baseRx; lastTx = baseTx
                 lastStatsMs = connectedAtMs
@@ -378,6 +379,7 @@ class WolfVpnService : VpnService() {
     private fun teardownAll() {
         notifJob?.cancel(); notifJob = null
         connectedAtMs = 0L
+        _connectedAtMs.value = 0L
         runCatching { tproxy?.TProxyStopService() }
         tproxy = null
         runCatching { tunFd?.close() }
@@ -442,11 +444,12 @@ class WolfVpnService : VpnService() {
         } else {
             ""
         }
-        val bigText = listOf(text, trafficText).filter { it.isNotBlank() }
+        val timerText = if (durationText.isNotBlank()) (if (fa) "⏱ مدت اتصال: $durationText" else "⏱ Connected: $durationText") else ""
+        val bigText = listOf(timerText, text, trafficText).filter { it.isNotBlank() }
             .joinToString("\n")
         val notification: Notification = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("OnlyWolfVPN 🐺")
-            .setContentText(if (trafficText.isNotBlank()) trafficText else text)
+            .setContentText(listOf(timerText, trafficText).filter { it.isNotBlank() }.joinToString("  •  ").ifBlank { text })
             .setStyle(Notification.BigTextStyle().bigText(bigText))
             .setSmallIcon(R.drawable.ic_stat_wolf)
             .apply { if (logoBitmap != null) setLargeIcon(logoBitmap) }
@@ -484,7 +487,7 @@ class WolfVpnService : VpnService() {
         notifJob?.cancel()
         notifJob = scope.launch {
             while (isActive && _state.value is ConnectionState.Connected) {
-                delay(2_000)
+                delay(1_000)
                 val now = System.currentTimeMillis()
                 val rx = uidRx(); val tx = uidTx()
                 val dt = (now - lastStatsMs).coerceAtLeast(1L)
@@ -535,6 +538,8 @@ class WolfVpnService : VpnService() {
 
         private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
         val state: StateFlow<ConnectionState> = _state.asStateFlow()
+        private val _connectedAtMs = MutableStateFlow(0L)
+        val connectedAtMsFlow: StateFlow<Long> = _connectedAtMs.asStateFlow()
 
         /** Real in-tunnel ping: timed HTTP request through Xray's SOCKS inbound. */
         suspend fun pingThroughTunnel(): Long? =
