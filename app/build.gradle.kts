@@ -105,12 +105,15 @@ android {
             )
         }
         create("release") {
-            val keystorePath = System.getenv("KEYSTORE_PATH")
+            // Trim env values: secrets pasted from a phone easily pick up a
+            // trailing newline/space, which makes keystore unlock fail.
+            val keystorePath = System.getenv("KEYSTORE_PATH")?.trim()
             if (!keystorePath.isNullOrBlank()) {
                 storeFile = file(keystorePath)
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("KEY_ALIAS") ?: "onlywolf"
-                keyPassword = System.getenv("KEY_PASSWORD")
+                storePassword = System.getenv("KEYSTORE_PASSWORD")?.trim()
+                keyAlias = System.getenv("KEY_ALIAS")?.trim()
+                    ?.takeIf { it.isNotEmpty() } ?: "onlywolf"
+                keyPassword = System.getenv("KEY_PASSWORD")?.trim()
                 storeType = "PKCS12"
             }
         }
