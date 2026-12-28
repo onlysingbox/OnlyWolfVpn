@@ -11,7 +11,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,34 +24,46 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -60,6 +77,30 @@ import ir.onlywolf.vpn.service.WolfVpnService
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
+// Neon blue palette matching the OnlyWolfVPN logo.
+private val BgTop = Color(0xFF020617)
+private val BgMid = Color(0xFF082F6B)
+private val BgBottom = Color(0xFF0B1E4B)
+private val Cyan = Color(0xFF22D3EE)
+private val Blue = Color(0xFF2563EB)
+private val DeepBlue = Color(0xFF1E3A8A)
+private val Green = Color(0xFF22C55E)
+private val Teal = Color(0xFF14B8A6)
+private val Orange = Color(0xFFF59E0B)
+private val Red = Color(0xFFEF4444)
+private val CardBlue = Color(0xFF0F2A5C)
+private val CardBlueSelected = Color(0xFF155E9C)
+
+private val WolfColorScheme = darkColorScheme(
+    primary = Cyan,
+    onPrimary = Color(0xFF082F49),
+    secondary = Blue,
+    background = BgTop,
+    surface = CardBlue,
+    onSurface = Color.White,
+    error = Red,
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -70,8 +111,8 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
         setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
+            MaterialTheme(colorScheme = WolfColorScheme) {
+                Surface(modifier = Modifier.fillMaxSize(), color = BgTop) {
                     WolfApp()
                 }
             }
@@ -87,7 +128,8 @@ private fun WolfApp() {
     val selectedId by store.selectedId.collectAsState(initial = null)
     val state by WolfVpnService.state.collectAsState()
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableIntStateOf(0) }
+    var showLogs by remember { mutableStateOf(false) }
+    var showAddDialog by remember { mutableStateOf(false) }
 
     fun startVpn(profile: Profile) {
         val intent = Intent(context, WolfVpnService::class.java).apply {
@@ -109,54 +151,42 @@ private fun WolfApp() {
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Text(
-            "OnlyWolfVpn 🐺",
-            style = MaterialTheme.typography.headlineMedium,
-            modifier = Modifier.padding(16.dp),
-        )
-        TabRow(selectedTabIndex = tab) {
-            Tab(selected = tab == 0, onClick = { tab = 0 }) {
-                Text("اتصال", modifier = Modifier.padding(12.dp))
-            }
-            Tab(selected = tab == 1, onClick = { tab = 1 }) {
-                Text("پروفایل‌ها", modifier = Modifier.padding(12.dp))
-            }
-            Tab(selected = tab == 2, onClick = { tab = 2 }) {
-                Text("لاگ‌ها", modifier = Modifier.padding(12.dp))
-            }
-        }
-        when (tab) {
-            0 -> ConnectTab(
+    val selectedProfile = profiles.firstOrNull { it.id == selectedId }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(listOf(BgTop, BgMid, BgBottom, BgTop))
+            ),
+    ) {
+        if (showLogs) {
+            LogsScreen(onBack = { showLogs = false })
+        } else {
+            HomeScreen(
                 state = state,
-                profile = profiles.firstOrNull { it.id == selectedId },
-                onConnect = { profile ->
-                    val prepare = VpnService.prepare(context)
-                    if (prepare != null) {
-                        vpnPermissionLauncher.launch(prepare)
-                    } else {
-                        startVpn(profile)
-                    }
-                },
-                onDisconnect = {
-                    val intent = Intent(context, WolfVpnService::class.java).apply {
-                        action = WolfVpnService.ACTION_DISCONNECT
-                    }
-                    context.startService(intent)
-                },
-            )
-            1 -> ProfilesTab(
                 profiles = profiles,
                 selectedId = selectedId,
-                onAdd = { link ->
-                    runCatching { ProfileParser.parse(link) }.map { profile ->
-                        scope.launch {
-                            store.saveAll(profiles + profile)
-                            store.select(profile.id)
+                onConnectClick = {
+                    when {
+                        state.isUp || state.isBusy -> {
+                            val intent = Intent(context, WolfVpnService::class.java).apply {
+                                action = WolfVpnService.ACTION_DISCONNECT
+                            }
+                            context.startService(intent)
                         }
-                        Unit
+                        selectedProfile == null -> showAddDialog = true
+                        else -> {
+                            val prepare = VpnService.prepare(context)
+                            if (prepare != null) {
+                                vpnPermissionLauncher.launch(prepare)
+                            } else {
+                                startVpn(selectedProfile)
+                            }
+                        }
                     }
                 },
+                onAddClick = { showAddDialog = true },
                 onSelect = { scope.launch { store.select(it) } },
                 onDelete = { id ->
                     scope.launch {
@@ -164,68 +194,136 @@ private fun WolfApp() {
                         if (selectedId == id) store.select(null)
                     }
                 },
+                onLogsClick = { showLogs = true },
             )
-            else -> LogsTab()
         }
+    }
+
+    if (showAddDialog) {
+        AddProfileDialog(
+            onDismiss = { showAddDialog = false },
+            onAdd = { link ->
+                runCatching { ProfileParser.parse(link) }.map { profile ->
+                    scope.launch {
+                        store.saveAll(profiles + profile)
+                        store.select(profile.id)
+                    }
+                    showAddDialog = false
+                    Unit
+                }
+            },
+        )
     }
 }
 
 @Composable
-private fun ConnectTab(
+private fun HomeScreen(
     state: ConnectionState,
-    profile: Profile?,
-    onConnect: (Profile) -> Unit,
-    onDisconnect: () -> Unit,
+    profiles: List<Profile>,
+    selectedId: String?,
+    onConnectClick: () -> Unit,
+    onAddClick: () -> Unit,
+    onSelect: (String) -> Unit,
+    onDelete: (String) -> Unit,
+    onLogsClick: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var pingResult by remember { mutableStateOf<String?>(null) }
     var pinging by remember { mutableStateOf(false) }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Spacer(Modifier.height(8.dp))
-        Text(state.labelFa, style = MaterialTheme.typography.headlineSmall)
+        // Header: logo top-left, title center, logs button top-right.
+        Box(modifier = Modifier.fillMaxWidth().height(64.dp)) {
+            Image(
+                painter = painterResource(R.drawable.logo),
+                contentDescription = "OnlyWolfVPN",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .align(Alignment.TopLeft)
+                    .size(60.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .border(1.dp, Cyan.copy(alpha = 0.7f), RoundedCornerShape(14.dp)),
+            )
+            Text(
+                "OnlyWolfVPN",
+                color = Color.White,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.Center),
+            )
+            Button(
+                onClick = onLogsClick,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = DeepBlue,
+                    contentColor = Cyan,
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.align(Alignment.TopRight),
+            ) {
+                Text("لاگ‌ها", fontSize = 13.sp)
+            }
+        }
+
+        Spacer(Modifier.height(18.dp))
+
+        ConnectButton(state = state, onClick = onConnectClick)
+
+        Spacer(Modifier.height(12.dp))
+
+        // Aether / Xray status under the round button, small font.
+        val aetherDone = state is ConnectionState.StartingXray ||
+            state is ConnectionState.StartingTun || state.isUp
+        val xrayDone = state is ConnectionState.StartingTun || state.isUp
+        Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+            StageStatus(
+                label = "Aether",
+                active = state is ConnectionState.StartingAether,
+                done = aetherDone,
+            )
+            StageStatus(
+                label = "Xray",
+                active = state is ConnectionState.StartingXray,
+                done = xrayDone,
+            )
+            StageStatus(
+                label = "TUN",
+                active = state is ConnectionState.StartingTun,
+                done = state is ConnectionState.Connected,
+            )
+        }
+        Text(
+            state.labelFa,
+            color = when {
+                state is ConnectionState.Connected -> Green
+                state is ConnectionState.KillSwitch || state is ConnectionState.Error -> Red
+                state.isBusy -> Orange
+                else -> Color(0xFFBFDBFE)
+            },
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 6.dp),
+        )
         if (state is ConnectionState.Error) {
-            Text(state.message, color = MaterialTheme.colorScheme.error)
+            Text(
+                state.message,
+                color = Red,
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center,
+            )
         }
         if (state is ConnectionState.KillSwitch) {
             Text(
                 "${state.reason} — اینترنت مستقیم وصل نشده؛ ترافیک بلاک است.",
-                color = MaterialTheme.colorScheme.error,
+                color = Red,
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center,
             )
         }
-        Text(
-            if (profile != null) "پروفایل: ${profile.name} (${profile.protocol})"
-            else "پروفایلی انتخاب نشده؛ از تب پروفایل‌ها کانفیگ اضافه کن",
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        // Per-stage status
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StageChip("Aether", active = state is ConnectionState.StartingAether,
-                done = state is ConnectionState.StartingXray ||
-                    state is ConnectionState.StartingTun || state.isUp)
-            StageChip("Xray", active = state is ConnectionState.StartingXray,
-                done = state is ConnectionState.StartingTun || state.isUp)
-            StageChip("متصل", active = state is ConnectionState.StartingTun,
-                done = state is ConnectionState.Connected)
-        }
-        Spacer(Modifier.height(8.dp))
-        if (state.isUp || state.isBusy) {
-            Button(onClick = onDisconnect, modifier = Modifier.fillMaxWidth()) {
-                Text("قطع اتصال")
-            }
-        } else {
-            Button(
-                onClick = { profile?.let(onConnect) },
-                enabled = profile != null,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("اتصال")
-            }
-        }
+
+        Spacer(Modifier.height(10.dp))
+
         OutlinedButton(
             onClick = {
                 pinging = true
@@ -238,77 +336,107 @@ private fun ConnectTab(
                 }
             },
             enabled = !pinging,
-            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Cyan),
+            shape = RoundedCornerShape(12.dp),
         ) {
-            Text(if (pinging) "در حال تست پینگ…" else "تست پینگ داخل تونل")
+            Text(if (pinging) "در حال تست پینگ…" else "تست پینگ داخل تونل", fontSize = 13.sp)
         }
-        pingResult?.let { Text(it) }
-    }
-}
+        pingResult?.let {
+            Text(it, color = Color(0xFFBFDBFE), fontSize = 12.sp)
+        }
 
-@Composable
-private fun StageChip(label: String, active: Boolean, done: Boolean) {
-    FilterChip(
-        selected = active || done,
-        onClick = {},
-        label = { Text(if (done && !active) "✓ $label" else label) },
-    )
-}
+        Spacer(Modifier.height(16.dp))
 
-@Composable
-private fun ProfilesTab(
-    profiles: List<Profile>,
-    selectedId: String?,
-    onAdd: (String) -> Result<Unit>,
-    onSelect: (String) -> Unit,
-    onDelete: (String) -> Unit,
-) {
-    var input by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        OutlinedTextField(
-            value = input,
-            onValueChange = { input = it },
-            label = { Text("کانفیگ VLESS / VMess / Trojan / Shadowsocks") },
+        // Profiles under the connect button, with a + add button.
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            minLines = 2,
-            maxLines = 4,
-        )
-        error?.let {
-            Text(it, color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(top = 4.dp))
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "پروفایل‌ها",
+                color = Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .shadow(8.dp, CircleShape)
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(listOf(Cyan, Blue)))
+                    .clickable { onAddClick() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("+", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            }
         }
-        Button(
-            onClick = {
-                val result = onAdd(input.trim())
-                if (result.isSuccess) {
-                    input = ""
-                    error = null
-                } else {
-                    error = "کانفیگ معتبر نیست: ${result.exceptionOrNull()?.message}"
-                }
-            },
-            enabled = input.isNotBlank(),
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-        ) { Text("افزودن پروفایل") }
-        Spacer(Modifier.height(12.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(profiles, key = { it.id }) { profile ->
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+
+        Spacer(Modifier.height(8.dp))
+
+        if (profiles.isEmpty()) {
+            Text(
+                "هنوز پروفایلی نیست؛ با دکمه + کانفیگ Xray رو اضافه کن",
+                color = Color(0xFFBFDBFE),
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 12.dp),
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(profiles, key = { it.id }) { profile ->
+                    val selected = profile.id == selectedId
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(profile.id) }
+                            .then(
+                                if (selected) Modifier.border(
+                                    2.dp, Cyan, RoundedCornerShape(14.dp)
+                                ) else Modifier
+                            ),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (selected) CardBlueSelected else CardBlue,
+                        ),
                     ) {
-                        RadioButton(
-                            selected = profile.id == selectedId,
-                            onClick = { onSelect(profile.id) },
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(profile.name)
-                            Text(profile.protocol.uppercase(),
-                                style = MaterialTheme.typography.bodySmall)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                if (selected) "✓" else "○",
+                                color = if (selected) Cyan else Color(0xFF93C5FD),
+                                fontSize = 18.sp,
+                                modifier = Modifier.padding(horizontal = 6.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    profile.name,
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                )
+                                Text(
+                                    profile.protocol.uppercase(),
+                                    color = Cyan,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            Button(
+                                onClick = { onDelete(profile.id) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Red.copy(alpha = 0.85f),
+                                    contentColor = Color.White,
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text("حذف", fontSize = 13.sp)
+                            }
                         }
-                        TextButton(onClick = { onDelete(profile.id) }) { Text("حذف") }
                     }
                 }
             }
@@ -317,7 +445,130 @@ private fun ProfilesTab(
 }
 
 @Composable
-private fun LogsTab() {
+private fun ConnectButton(state: ConnectionState, onClick: () -> Unit) {
+    val colors = when {
+        state is ConnectionState.Connected -> listOf(Teal, Green)
+        state is ConnectionState.KillSwitch -> listOf(Red, Orange)
+        state.isBusy -> listOf(Orange, Color(0xFFD97706))
+        else -> listOf(Cyan, Blue, DeepBlue)
+    }
+    val mainText = when {
+        state is ConnectionState.Connected -> "DISCONNECT"
+        state.isBusy -> "…"
+        state is ConnectionState.KillSwitch -> "DISCONNECT"
+        else -> "CONNECT"
+    }
+    Box(
+        modifier = Modifier
+            .size(190.dp)
+            .shadow(24.dp, CircleShape)
+            .clip(CircleShape)
+            .background(Brush.radialGradient(colors))
+            .border(3.dp, Cyan.copy(alpha = 0.8f), CircleShape)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                mainText,
+                color = Color.White,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                state.labelFa,
+                color = Color.White.copy(alpha = 0.9f),
+                fontSize = 12.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun StageStatus(label: String, active: Boolean, done: Boolean) {
+    val color = when {
+        done -> Green
+        active -> Orange
+        else -> Color(0xFF64748B)
+    }
+    val statusFa = when {
+        done -> "متصل"
+        active -> "در حال اتصال…"
+        else -> "قطع"
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(color),
+        )
+        Text(
+            " $label: $statusFa",
+            color = color,
+            fontSize = 12.sp,
+        )
+    }
+}
+
+@Composable
+private fun AddProfileDialog(
+    onDismiss: () -> Unit,
+    onAdd: (String) -> Result<Unit>,
+) {
+    var input by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CardBlue,
+        title = {
+            Text("افزودن کانفیگ", color = Color.White, fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    label = { Text("کانفیگ VLESS / VMess / Trojan / Shadowsocks") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 3,
+                    maxLines = 5,
+                )
+                error?.let {
+                    Text(
+                        it,
+                        color = Red,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val result = onAdd(input.trim())
+                    if (result.isFailure) {
+                        error = "کانفیگ معتبر نیست: ${result.exceptionOrNull()?.message}"
+                    }
+                },
+                enabled = input.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Blue,
+                    contentColor = Color.White,
+                ),
+            ) { Text("افزودن") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("انصراف", color = Cyan)
+            }
+        },
+    )
+}
+
+@Composable
+private fun LogsScreen(onBack: () -> Unit) {
     val lines by LogBus.lines.collectAsState()
     var filter by remember { mutableStateOf<LogSource?>(null) }
     val shown = if (filter == null) lines else lines.filter { it.source == filter }
@@ -326,19 +577,56 @@ private fun LogsTab() {
         if (shown.isNotEmpty()) listState.animateScrollToItem(shown.lastIndex)
     }
     Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                onClick = onBack,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = DeepBlue,
+                    contentColor = Cyan,
+                ),
+                shape = RoundedCornerShape(12.dp),
+            ) { Text("بازگشت") }
+            Text(
+                "لاگ‌ها",
+                color = Color.White,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(start = 12.dp),
+            )
+        }
+        Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FilterChip(selected = filter == null, onClick = { filter = null },
-                label = { Text("همه") })
+            FilterChip(
+                selected = filter == null,
+                onClick = { filter = null },
+                label = { Text("همه") },
+                colors = FilterChipDefaults.filterChipColors(
+                    labelColor = Color.White,
+                    selectedContainerColor = Blue,
+                    selectedLabelColor = Color.White,
+                ),
+            )
             LogSource.entries.forEach { source ->
-                FilterChip(selected = filter == source, onClick = { filter = source },
-                    label = { Text(source.label) })
+                FilterChip(
+                    selected = filter == source,
+                    onClick = { filter = source },
+                    label = { Text(source.label) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        labelColor = Color.White,
+                        selectedContainerColor = Blue,
+                        selectedLabelColor = Color.White,
+                    ),
+                )
             }
-            TextButton(onClick = { LogBus.clear() }) { Text("پاک‌کردن") }
+            TextButton(onClick = { LogBus.clear() }) {
+                Text("پاک‌کردن", color = Cyan)
+            }
         }
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
             items(shown) { line ->
                 Text(
                     "${line.time} [${line.source.label}] ${line.text}",
+                    color = Color(0xFFE0F2FE),
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
                 )
