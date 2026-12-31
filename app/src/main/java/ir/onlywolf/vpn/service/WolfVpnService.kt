@@ -1405,8 +1405,8 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
      */
     private fun findBestEndpoint(requested: String) {
         if (scanJob?.isActive == true) return
-        // "auto": one tap tries MASQUE first (proven on Omid's
-        // networks), then WireGuard, and applies whichever works.
+        // "auto": one tap finds BOTH endpoints — MASQUE and
+        // WireGuard — and fills both fields (Omid's request).
         val protocols = when (requested) {
             "auto" -> listOf("masque", "wg")
             "wg", "gool-classic" -> listOf("wg")
@@ -1414,11 +1414,27 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         }
         scanJob = scope.launch {
             try {
+                val found = mutableListOf<String>()
                 for ((i, protocol) in protocols.withIndex()) {
                     if (protocols.size > 1) LogBus.log(LogSource.SYSTEM,
                         "اندپوینت خودکار: تلاش ${i + 1}/${protocols.size} " +
                             protocolName(protocol))
-                    if (scanEndpointOnce(protocol)) break
+                    if (scanEndpointOnce(protocol)) {
+                        found += protocolName(protocol)
+                    }
+                    // auto: continue to the other protocol too, so
+                    // both MASQUE and WireGuard fields get filled.
+                }
+                if (protocols.size > 1) {
+                    _endpointScan.value = _endpointScan.value.copy(
+                        running = false,
+                        message = if (found.size == 2)
+                            "هر دو اندپوینت پیدا و در هر دو فیلد ذخیره شد ✓ (MASQUE + WireGuard)"
+                        else if (found.size == 1)
+                            "فقط اندپوینت ${found[0]} پیدا شد؛ دیگری روی این شبکه جواب نداد"
+                        else
+                            "هیچ اندپوینتی پیدا نشد؛ شبکه/اپراتور را عوض کن و دوباره بزن",
+                    )
                 }
             } finally {
                 scanProcess?.stop(); scanProcess = null
