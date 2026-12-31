@@ -565,6 +565,32 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         return if (op.isBlank()) transport else "$transport-$op"
     }
 
+    /** Builds 132-137 saved forced peers from the expanded ranges;
+     *  those dead endpoints then blocked every later connect.
+     *  Drop any saved peer outside the narrow proven set so
+     *  Aether's own scan runs fresh. */
+    private fun clearExpandedPinnedPeers(
+        prefs: android.content.SharedPreferences,
+    ) {
+        val editor = prefs.edit()
+        var cleared = false
+        val masquePeer = prefs.getString("aether_peer_masque", "") ?: ""
+        if (masquePeer.isNotBlank() &&
+            !MasqueEndpoints.isProvenMasquePeer(masquePeer)) {
+            editor.remove("aether_peer_masque"); cleared = true
+            LogBus.log(LogSource.SYSTEM,
+                "اندپوینت ذخیره‌شده قدیمی MASQUE ($masquePeer) از رنج گسترده بود و پاک شد؛ اسکن تازه")
+        }
+        val wgPeer = prefs.getString("aether_peer_wg", "") ?: ""
+        if (wgPeer.isNotBlank() &&
+            !MasqueEndpoints.isProvenWireGuardPeer(wgPeer)) {
+            editor.remove("aether_peer_wg"); cleared = true
+            LogBus.log(LogSource.SYSTEM,
+                "اندپوینت ذخیره‌شده قدیمی WireGuard ($wgPeer) از رنج گسترده بود و پاک شد؛ اسکن تازه")
+        }
+        if (cleared) editor.apply()
+    }
+
     private suspend fun startAetherStage(
         prefs: android.content.SharedPreferences,
     ): Boolean {
@@ -580,6 +606,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         // is the remembered winner and stays first.
         currentNetworkKey = networkKey()
         LogBus.log(LogSource.SYSTEM, "شبکه فعلی: $currentNetworkKey")
+        clearExpandedPinnedPeers(prefs)
         val rawPool = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "")
         val netBestSni = prefs.getString("aether_best_sni_$currentNetworkKey", "") ?: ""
         val sniPool = if (netBestSni.isNotBlank() && netBestSni in rawPool)
@@ -607,16 +634,23 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         // attempt reused the same pinned peer, so on Irancell/WiFi
         // a dead MCI endpoint blocked all of Auto mode.
         fun masqueAttempts(tr: String, count: Int, timeout: Long): List<Attempt> {
-            val seeds = MasqueEndpoints.masqueSeeds(24)
+            // Narrow proven seeds only, short windows: the expanded
+            // ranges forced dead peers and each attempt burned its
+            // full timeout (build 132-137 regression).
+            val seeds = MasqueEndpoints.masqueSeeds(8)
             return sniPool.take(count).mapIndexed { i, name ->
                 when (i) {
-                    0 -> Attempt("masque", name, tr, "balanced", timeout,
+                    // Attempt 1: proven pinned peer if saved, else
+                    // Aether's own balanced scan (the working path).
+                    0 -> Attempt("masque", name, tr, "balanced",
+                        minOf(timeout, 40_000),
                         freshPeer = tr == "h2", forceFragment = tr == "h2")
-                    1 -> Attempt("masque", name, tr, "thorough", timeout,
+                    1 -> Attempt("masque", name, tr, "thorough",
+                        minOf(timeout, 45_000),
                         freshPeer = true, forceFragment = tr == "h2")
                     else -> Attempt("masque", name, tr, "balanced",
-                        minOf(timeout, 35_000), freshPeer = true,
-                        peer = seeds[i % seeds.size],
+                        30_000, freshPeer = true,
+                        peer = seeds[(i - 2) % seeds.size],
                         forceFragment = tr == "h2")
                 }
             }
@@ -629,23 +663,24 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // while MASQUE H3 carried Psiphon DE fine
                     // before. For Psiphon output stay on proven
                     // MASQUE H3 (more SNIs, longer), NAT64 off.
-                    addAll(masqueAttempts("h3", 8, 60_000))
-                    addAll(masqueAttempts("h2", 4, 60_000))
-                    add(Attempt("gool", sni, "h3", "balanced", 120_000, nat64 = "off"))
-                    add(Attempt("wg", sni, "none", "balanced", 75_000,
+                    addAll(masqueAttempts("h3", 5, 45_000))
+                    addAll(masqueAttempts("h2", 2, 45_000))
+                    add(Attempt("gool", sni, "h3", "balanced", 90_000, nat64 = "off"))
+                    add(Attempt("wg", sni, "none", "balanced", 60_000,
                         freshPeer = true, noize = "aggressive"))
                 }
                 chosen == "auto" -> {
-                    addAll(masqueAttempts("h3", 6, 45_000))
+                    // MASQUE H3 first: the proven path on Omid's
+                    // networks. Short attempts, narrow seeds.
+                    addAll(masqueAttempts("h3", 4, 45_000))
                     // H2 is TCP: the only path if UDP/QUIC is
                     // blocked on this network (Irancell/WiFi).
-                    addAll(masqueAttempts("h2", 4, 60_000))
-                    add(Attempt("gool", sni, "h3", "balanced", 120_000))
-                    add(Attempt("gool", sni, "h3", "balanced", 120_000, nat64 = "off"))
-                    add(Attempt("wg", sni, "none", "balanced", 75_000,
+                    addAll(masqueAttempts("h2", 2, 45_000))
+                    add(Attempt("gool", sni, "h3", "balanced", 90_000, nat64 = "off"))
+                    add(Attempt("wg", sni, "none", "balanced", 60_000,
                         freshPeer = true, noize = "aggressive"))
                     add(Attempt("gool-classic", sni, "none", "balanced",
-                        120_000, noize = "aggressive"))
+                        90_000, noize = "aggressive"))
                 }
                 chosen == "masque" && transport == "h2" -> {
                     // Anti-DPI log (build 103): H2 TCP to a forced
@@ -654,20 +689,18 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // first with SNI rotation, then H2 across
                     // several SNIs AND seed endpoints with a longer
                     // 60s window each (fresh scan, no pinned peer).
-                    addAll(masqueAttempts("h3", 4, 45_000))
-                    // Expanded Cloudflare ranges (162.159.192-199,
-                    // 188.114.96-99, fallback ports) — filtered IPs
-                    // in Iran rotate to open neighbours.
-                    val h2Seeds = MasqueEndpoints.masqueSeeds(24)
-                    sniPool.take(8).forEachIndexed { i, name ->
+                    addAll(masqueAttempts("h3", 3, 45_000))
+                    // Narrow proven seeds only for H2 too.
+                    val h2Seeds = MasqueEndpoints.masqueSeeds(4)
+                    sniPool.take(4).forEachIndexed { i, name ->
                         add(Attempt("masque", name, "h2", "balanced",
-                            60_000, freshPeer = true,
+                            45_000, freshPeer = true,
                             peer = h2Seeds[i % h2Seeds.size],
                             forceFragment = true))
                     }
                     if (fallback) {
-                        add(Attempt("gool", sni, "h3", "balanced", 120_000))
-                        add(Attempt("wg", sni, "none", "balanced", 75_000,
+                        add(Attempt("gool", sni, "h3", "balanced", 90_000, nat64 = "off"))
+                        add(Attempt("wg", sni, "none", "balanced", 60_000,
                             freshPeer = true, noize = "aggressive"))
                     }
                 }
@@ -675,10 +708,10 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     if (transport == "auto") {
                         // Auto transport: H3 first, H2+fragment next.
                         addAll(masqueAttempts("h3", 4, 45_000))
-                        addAll(masqueAttempts("h2", 4, 60_000))
+                        addAll(masqueAttempts("h2", 2, 45_000))
                     } else {
                         addAll(masqueAttempts(
-                            if (transport == "none") "h3" else transport, 8, 45_000))
+                            if (transport == "none") "h3" else transport, 5, 45_000))
                     }
                     // Fast mode (MASQUE H3 + turbo) must stay MASQUE:
                     // falling back to Gool silently applied the
@@ -687,10 +720,9 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // Gool first with NAT64 off if NAT64 breaks it.
                     val fastMode = transport == "h3" && scanPref == "turbo"
                     if (fallback && !fastMode) {
-                        add(Attempt("gool", sni, "h3", "balanced", 120_000))
-                        add(Attempt("gool", sni, "h3", "balanced", 120_000,
+                        add(Attempt("gool", sni, "h3", "balanced", 90_000,
                             nat64 = "off"))
-                        add(Attempt("wg", sni, "none", "balanced", 75_000,
+                        add(Attempt("wg", sni, "none", "balanced", 60_000,
                             freshPeer = true, noize = "aggressive"))
                     }
                 }
@@ -698,34 +730,28 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // Fresh scans + aggressive noize + DNS/NTP ports
                     // Aether's own scan does not try. No pinned dead
                     // endpoint, no 180s waits.
-                    add(Attempt("wg", sni, "none", "balanced", 75_000,
+                    add(Attempt("wg", sni, "none", "balanced", 60_000,
                         freshPeer = true, noize = "aggressive"))
-                    add(Attempt("wg", sni, "none", "thorough", 90_000,
+                    add(Attempt("wg", sni, "none", "thorough", 75_000,
                         freshPeer = true, noize = "aggressive"))
-                    add(Attempt("wg", sni, "none", "balanced", 45_000,
-                        freshPeer = true, noize = "aggressive",
-                        peer = "162.159.192.1:443"))
-                    add(Attempt("wg", sni, "none", "balanced", 45_000,
-                        freshPeer = true, noize = "aggressive",
-                        peer = "188.114.96.1:53"))
-                    // Expanded WG ranges/ports rotation for Iran.
-                    MasqueEndpoints.wireGuardSeeds(8).drop(2).forEach { seed ->
-                        add(Attempt("wg", sni, "none", "balanced", 40_000,
+                    // Narrow proven WG seeds, short windows.
+                    MasqueEndpoints.wireGuardSeeds(4).forEach { seed ->
+                        add(Attempt("wg", sni, "none", "balanced", 35_000,
                             freshPeer = true, noize = "aggressive",
                             peer = seed))
                     }
                     if (fallback) {
-                        addAll(masqueAttempts("h3", 3, 45_000))
-                        add(Attempt("gool", sni, "h3", "balanced", 120_000))
+                        addAll(masqueAttempts("h3", 2, 45_000))
+                        add(Attempt("gool", sni, "h3", "balanced", 90_000, nat64 = "off"))
                     }
                 }
                 else -> {
-                    add(Attempt(chosen, sni, transport, scan, 150_000,
+                    add(Attempt(chosen, sni, transport, scan, 90_000,
                         noize = if (chosen == "gool-classic") "aggressive" else null))
-                    add(Attempt(chosen, sni, transport, "thorough", 150_000,
+                    add(Attempt(chosen, sni, transport, "thorough", 90_000,
                         freshPeer = true,
                         noize = if (chosen == "gool-classic") "aggressive" else null))
-                    if (fallback) addAll(masqueAttempts("h3", 3, 45_000))
+                    if (fallback) addAll(masqueAttempts("h3", 2, 45_000))
                 }
             }
         }
@@ -1528,7 +1554,8 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
 
     private suspend fun scanEndpointOnce(protocol: String, phase: String? = null): Boolean {
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
-        val scan = if (protocol == "wg") "thorough" else "ironclad"
+        clearExpandedPinnedPeers(prefs)
+        val scan = "balanced"
         val sni = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "").first()
         val transport = prefs.getString("aether_transport", "auto")
             ?.takeIf { it in listOf("auto", "h2", "h3", "none") } ?: "auto"
@@ -1562,31 +1589,28 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     val noize: String?, val peer: String?,
                     val timeoutMs: Long, val transport: String? = null,
                 )
+                // Fast scan, narrow proven seeds. The expanded
+                // ranges made this 19 stages of dead forced peers
+                // (build 132-137) and nothing was ever found.
                 val stages = if (protocol == "wg") listOf(
-                    Stage("اسکن balanced + نویز balanced", "balanced", "balanced", null, 120_000),
-                    Stage("اسکن thorough + نویز balanced", "thorough", "balanced", null, 180_000),
-                    Stage("پورت 443 روی 162.159.192.1", "balanced", "balanced", "162.159.192.1:443", 45_000),
-                    Stage("پورت 53 روی 188.114.96.1", "balanced", "balanced", "188.114.96.1:53", 45_000),
-                    Stage("پورت 123 روی 188.114.97.1", "balanced", "balanced", "188.114.97.1:123", 45_000),
-                    Stage("پورت 2408 روی 162.159.195.1", "balanced", "aggressive", "162.159.195.1:2408", 45_000),
-                    Stage("پورت 2408 روی 162.159.193.1", "balanced", "balanced", "162.159.193.1:2408", 45_000),
-                    Stage("پورت 500 روی 188.114.98.1", "balanced", "aggressive", "188.114.98.1:500", 45_000),
-                    Stage("پورت 1701 روی 188.114.99.1", "balanced", "aggressive", "188.114.99.1:1701", 45_000),
-                ) + MasqueEndpoints.wireGuardSeeds(16).drop(9).map { seed ->
-                    Stage("اندپوینت وایرگارد $seed", "balanced", "aggressive", seed, 40_000)
-                } + listOf(
-                    Stage("اسکن ironclad + نویز aggressive", "ironclad", "aggressive", null, 240_000),
-                    Stage("اسکن stealth + نویز light", "stealth", "light", null, 240_000),
-                ) else if (protocol == "masque") listOf(
-                    Stage("اسکن balanced (رنج‌های کلادفلر)", "balanced", null, null, SCAN_TIMEOUT_MS),
-                ) + MasqueEndpoints.masqueSeeds(12).map { seed ->
-                    Stage("اندپوینت $seed", "balanced", null, seed, 45_000)
-                } + MasqueEndpoints.masqueSeeds(6).map { seed ->
+                    Stage("اسکن balanced + نویز balanced", "balanced", "balanced", null, 90_000),
+                    Stage("اسکن thorough + نویز balanced", "thorough", "balanced", null, 120_000),
+                ) + MasqueEndpoints.wireGuardSeeds(6).map { seed ->
+                    Stage("اندپوینت وایرگارد $seed", "balanced", "aggressive", seed, 35_000)
+                } else if (protocol == "masque") listOf(
+                    // MASQUE H3 + Aether's own balanced scan first:
+                    // the proven working path.
+                    Stage("اسکن balanced MASQUE H3", "balanced", null, null,
+                        90_000, transport = "h3"),
+                ) + MasqueEndpoints.masqueSeeds(4).map { seed ->
+                    Stage("اندپوینت $seed", "balanced", null, seed,
+                        30_000, transport = "h3")
+                } + MasqueEndpoints.masqueSeeds(2).map { seed ->
                     // TCP/H2 path if UDP is blocked on this network.
                     Stage("H2 اندپوینت $seed", "balanced", null, seed,
-                        45_000, transport = "h2")
+                        40_000, transport = "h2")
                 } else listOf(
-                    Stage("اسکن balanced", "balanced", null, null, SCAN_TIMEOUT_MS),
+                    Stage("اسکن balanced", "balanced", null, null, 90_000),
                 )
                 var found: String? = null
                 var failReason: String? = null
@@ -2427,7 +2451,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         private const val DEFAULT_SNI = "www.cloudflare.com"
         private const val XRAY_TIMEOUT_MS = 90_000L
         private const val SCAN_SOCKS_PORT = 1821
-        private const val SCAN_TIMEOUT_MS = 300_000L
+        private const val SCAN_TIMEOUT_MS = 90_000L
         private const val TOR_SOCKS_PORT = 9050
         private const val TOR_ATTEMPT_MS = 180_000L
         private const val PSIPHON_SOCKS_PORT = 10809
