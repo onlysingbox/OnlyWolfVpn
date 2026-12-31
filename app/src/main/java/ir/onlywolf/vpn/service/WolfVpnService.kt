@@ -1823,7 +1823,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         return false
     }
 
-    override fun setMtu(mtu: Int) { if (mtu > 0) ovpnMtu = mtu }
+    override fun setMtu(mtu: Int) { if (mtu > 0) ovpnMtu = mtu.coerceIn(1240, 1400) }
     override fun addDNS(dns: String?) { dns?.let { ovpnDns.add(it) } }
     override fun addRoute(route: com.tim.openvpn.model.CIDRIP?, include: Boolean) {
         if (include && route != null) ovpnRoutes.add(route.ip to route.len)
@@ -1956,13 +1956,33 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         }
     }
 
+
+    /** Automatic best MTU per protocol stack (no manual setting):
+     *  1500 minus encapsulation overhead of first hop + output.
+     *  UDP-in-UDP stacks (WG/Hysteria2/Psiphon/Tor over MASQUE)
+     *  get 1280 to avoid fragmentation stalls; plain TCP Xray
+     *  over MASQUE H3 keeps 1400; Gool double-WG gets 1240. */
+    private fun autoMtu(): Int {
+        val mtu = when {
+            engine == "psiphon" || engine == "tor" -> 1280
+            engine == "wireguard" -> 1280
+            engine == "openvpn" -> ovpnMtu.coerceIn(1240, 1400)
+            lastProtocol == "gool" || lastProtocol == "gool-classic" -> 1240
+            lastProtocol == "wg" -> 1280
+            else -> 1400
+        }
+        LogBus.log(LogSource.TUN,
+            "MTU خودکار: $mtu (خروجی=$engine ورودی=${if (firstHopProxy != null) "proxy" else lastProtocol})")
+        return mtu
+    }
+
     private fun startTunInternal(socksPort: Int): Boolean {
         // 1400 for every engine: the old 8500 jumbo MTU fragmented
         // badly through TCP tunnels (Psiphon/Tor) and made Telegram
         // connect/drop repeatedly.
         // Psiphon nests SSH inside MASQUE: 1280 avoids fragmentation
         // stalls on that double encapsulation; others keep 1400.
-        val mtu = if (engine == "psiphon") 1280 else 1400
+        val mtu = autoMtu()
         LogBus.log(LogSource.TUN, "starting TUN mtu=$mtu sdk=${Build.VERSION.SDK_INT}")
         val builder = Builder()
             .setSession("OnlyWolfVpn")
