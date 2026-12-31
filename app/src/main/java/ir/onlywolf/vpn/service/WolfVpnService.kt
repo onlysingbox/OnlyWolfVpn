@@ -373,25 +373,40 @@ class WolfVpnService : VpnService() {
         val transport = prefs.getString("aether_transport", "h3")
             ?.takeIf { it in listOf("h2", "h3", "none") } ?: "h3"
         val fragment = prefs.getBoolean("aether_fragment", true)
-        val protocols: List<Pair<String, Boolean>> = if (chosen == "auto") {
-            listOf("masque", "gool", "wg", "gool-classic").map { it to false }
-        } else buildList {
-            add(chosen to false)
-            if (chosen != "masque") add(chosen to true)
-            if (fallback) {
-                listOf("masque", "gool", "wg", "gool-classic")
-                    .filter { it != chosen }
-                    .forEach { add(it to false) }
+        // UAC-style SNI rotation: MASQUE retries with other
+        // gateway-accepted SNI names (fake/wrong-seq spoofing needs
+        // root/raw sockets and is impossible on Android; rotating
+        // the real TLS SNI + fragmentation is the socket-level
+        // equivalent). Triple = protocol, rescan, sniOverride.
+        val sniPool = listOf(sni, "consumer-masque.cloudflareclient.com",
+            "www.cloudflare.com", "cloudflareaccess.com").distinct()
+        val protocols: List<Triple<String, Boolean, String>> =
+            if (chosen == "auto") buildList {
+                sniPool.forEach { add(Triple("masque", false, it)) }
+                add(Triple("gool", false, sni))
+                add(Triple("wg", false, sni))
+                add(Triple("gool-classic", false, sni))
+            } else buildList {
+                if (chosen == "masque") sniPool.forEach {
+                    add(Triple("masque", false, it))
+                } else {
+                    add(Triple(chosen, false, sni))
+                    add(Triple(chosen, true, sni))
+                }
+                if (fallback) {
+                    listOf("masque", "gool", "wg", "gool-classic")
+                        .filter { it != chosen }
+                        .forEach { add(Triple(it, false, sni)) }
+                }
             }
-        }
         if (chosen == "auto") {
             LogBus.log(LogSource.SYSTEM,
                 "حالت خودکار (Auto): اول MASQUE H3، بعد Gool، WireGuard و Gool Classic")
         }
         for ((index, attempt) in protocols.withIndex()) {
-            val (protocol, rescan) = attempt
+            val (protocol, rescan, attemptSni) = attempt
             LogBus.log(LogSource.SYSTEM,
-                "تلاش Aether با پروتکل ${protocolName(protocol)} و اسکن $scan و SNI=$sni و ترنسپورت ${if (transport == "none") "Nothing (پیش‌فرض Aether)" else transport.uppercase()}" +
+                "تلاش Aether با پروتکل ${protocolName(protocol)} و اسکن $scan و SNI=$attemptSni و ترنسپورت ${if (transport == "none") "Nothing (پیش‌فرض Aether)" else transport.uppercase()}" +
                     if (transport == "h2" && fragment) " + Fragment" else "" +
                     if (protocols.size > 1) " (${index + 1}/${protocols.size})" else "")
             if (protocol != "masque" && !identityExists(protocol)) {
@@ -400,7 +415,7 @@ class WolfVpnService : VpnService() {
             val logBaseline = LogBus.lines.value
             aether = startAether(
                 protocol, if (rescan) "thorough" else scan,
-                sni, transport, fragment,
+                attemptSni, transport, fragment,
                 useFixedPeer = !rescan,
                 quickReconnect = if (rescan) false else null,
             )
@@ -412,6 +427,7 @@ class WolfVpnService : VpnService() {
                 else -> AETHER_FALLBACK_TIMEOUT_MS
             }
             val timeout = when {
+                protocol == "masque" && index > 0 -> 90_000L
                 protocols.size == 1 -> scanBase + 60_000L
                 protocol == "gool" || protocol == "gool-classic" ->
                     maxOf(scanBase, AETHER_GOOL_TIMEOUT_MS)
