@@ -673,70 +673,43 @@ fun SettingsScreen(
                 Spacer(Modifier.height(6.dp))
                 Text(strings.endpointHint, color = palette.subText, fontSize = 12.sp)
                 Spacer(Modifier.height(10.dp))
-                Row(modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(if (fa) "🤖 اندپوینت خودکار هنگام اتصال" else "🤖 Auto endpoint on connect",
-                            color = palette.text, fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold)
-                        Text(if (fa) "روشن باشد خودش بهترین اندپوینت را پیدا، اعمال و ذخیره می‌کند؛ لازم نیست دستی انتخاب کنی"
-                             else "When on, the best endpoint is found, applied and saved itself; no manual pick needed",
-                            color = palette.subText, fontSize = 12.sp)
-                    }
-                    Switch(checked = endpointAuto, onCheckedChange = onEndpointAutoChange)
-                }
+                Text(if (fa) "🤖 اندپوینت خودکار است؛ بدون زدن تو، هنگام اتصال بهترین اندپوینت برای همین شبکه خودش انتخاب و در فیلد ذخیره می‌شود. روی هر فیلد بزنی، بهترین اندپوینت همان پروتکل پیدا می‌شود"
+                     else "🤖 Endpoint is automatic: on connect the best endpoint for this network is picked and saved itself. Tap a field to find the best endpoint for that protocol",
+                    color = palette.text, fontSize = 13.sp)
                 Spacer(Modifier.height(10.dp))
                 val peerRegex = Regex("^\\d{1,3}(\\.\\d{1,3}){3}:\\d{1,5}$")
-                OutlinedTextField(
-                    value = peerMasque,
-                    onValueChange = { onPeerMasqueChange(it.filter { c -> !c.isWhitespace() }) },
-                    label = { Text(strings.masqueEndpoint) },
-                    placeholder = { Text("162.159.199.1:443") },
-                    singleLine = true,
-                    isError = peerMasque.isNotBlank() && !peerRegex.matches(peerMasque.trim()),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = peerMasque,
+                        onValueChange = { onPeerMasqueChange(it.filter { c -> !c.isWhitespace() }) },
+                        label = { Text(strings.masqueEndpoint) },
+                        placeholder = { Text("162.159.199.1:443") },
+                        singleLine = true, readOnly = true,
+                        isError = peerMasque.isNotBlank() && !peerRegex.matches(peerMasque.trim()),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Box(modifier = Modifier.matchParentSize()
+                        .clickable(enabled = !endpointScan.running) { onFindBest("masque") })
+                }
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = peerWg,
-                    onValueChange = { onPeerWgChange(it.filter { c -> !c.isWhitespace() }) },
-                    label = { Text(strings.wgEndpoint) },
-                    placeholder = { Text("162.159.192.1:2408") },
-                    singleLine = true,
-                    isError = peerWg.isNotBlank() && !peerRegex.matches(peerWg.trim()),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = peerWg,
+                        onValueChange = { onPeerWgChange(it.filter { c -> !c.isWhitespace() }) },
+                        label = { Text(strings.wgEndpoint) },
+                        placeholder = { Text("162.159.192.1:2408") },
+                        singleLine = true, readOnly = true,
+                        isError = peerWg.isNotBlank() && !peerRegex.matches(peerWg.trim()),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Box(modifier = Modifier.matchParentSize()
+                        .clickable(enabled = !endpointScan.running) { onFindBest("wg") })
+                }
                 if ((peerMasque.isNotBlank() && !peerRegex.matches(peerMasque.trim())) ||
                     (peerWg.isNotBlank() && !peerRegex.matches(peerWg.trim()))) {
                     Text(strings.endpointInvalid, color = Red, fontSize = 12.sp,
                         modifier = Modifier.padding(top = 6.dp))
                 }
-                Spacer(Modifier.height(12.dp))
-                Button(
-                    onClick = { onFindBest("auto") },
-                    enabled = !endpointScan.running,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(strings.findBest)
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = { onFindBest("masque") },
-                    enabled = !endpointScan.running,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(strings.findBestMasque)
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = { onFindBest("wg") },
-                    enabled = !endpointScan.running,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(strings.findBestWg)
-                }
-                Text(strings.findBestHint, color = palette.subText, fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 6.dp))
                 if (endpointScan.message.isNotBlank()) {
                     Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
