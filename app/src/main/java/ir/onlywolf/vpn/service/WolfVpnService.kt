@@ -594,38 +594,78 @@ class WolfVpnService : VpnService() {
 
     // ---- Psiphon engine (instead of Xray) ----
 
-    /** Psiphon with automatic server/region fallback: if the chosen
-     *  country (or fastest) fails at the hop, retry other regions
-     *  instead of giving up on the first server set. */
+    /** Psiphon with automatic server/region fallback: chosen country
+     *  first (e.g. DE), then last stable region, fastest, and other
+     *  countries automatically. Each attempt gets longer than
+     *  Psiphon's own establish timeout, and the failure reason of
+     *  every attempt is logged. */
     private suspend fun startPsiphon(upstreamUrl: String?): Boolean {
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         val chosen = prefs.getString("psiphon_region", "") ?: ""
-        // Stability: a region that already carried traffic stays
-        // first on reconnect/recovery instead of rotating to a new
-        // server set every time (Telegram session flapping).
         val lastGood = prefs.getString("psiphon_last_region", "") ?: ""
-        val regions = (listOf(
-            chosen.ifBlank { lastGood }, "", "US", "DE", "NL", "GB", "CA"))
+        val failedRegion = prefs.getString("psiphon_failed_region", "") ?: ""
+        val failedAt = prefs.getLong("psiphon_failed_at", 0L)
+        val chosenRecentlyFailed = chosen.isNotBlank() &&
+            chosen == failedRegion && lastGood.isNotBlank() && lastGood != chosen &&
+            System.currentTimeMillis() - failedAt < 6 * 60 * 60 * 1000L
+        // Stable server first if the chosen country just failed and
+        // another region already carried traffic; otherwise chosen
+        // (Germany) is always tried first.
+        val head = if (chosenRecentlyFailed) listOf(lastGood, chosen)
+            else listOf(chosen.ifBlank { lastGood }, lastGood)
+        val regions = (head + listOf(
+            "", "US", "NL", "GB", "CA", "FR", "CH", "SE", "SG", "JP"))
             .distinct()
+        LogBus.log(LogSource.PSIPHON,
+            "ترتیب تلاش سایفون: " + regions.joinToString(" ← ") {
+                it.ifBlank { "سریع‌ترین" } } +
+                if (chosenRecentlyFailed)
+                    " (کشور انتخابی اخیراً ناموفق بود؛ سرور پایدار اول)" else "")
+        val reasons = mutableListOf<String>()
         for ((i, region) in regions.withIndex()) {
+            val timeoutMs = when (i) {
+                0 -> 240_000L
+                1 -> 180_000L
+                else -> 150_000L
+            }
             LogBus.log(LogSource.PSIPHON,
                 "تلاش سایفون ${i + 1}/${regions.size}: کشور=" +
-                    if (region.isBlank()) "سریع‌ترین" else region)
-            if (startPsiphonAttempt(upstreamUrl, region,
-                    if (i == 0) 150_000L else 90_000L)) return true
+                    (if (region.isBlank()) "سریع‌ترین" else region) +
+                    " مهلت=${timeoutMs / 1000} ثانیه")
+            val (ok, reason) = startPsiphonAttempt(upstreamUrl, region, timeoutMs)
+            if (ok) {
+                if (region.isNotBlank()) prefs.edit()
+                    .putString("psiphon_last_region", region)
+                    .remove("psiphon_failed_region").apply()
+                LogBus.log(LogSource.PSIPHON,
+                    "سایفون پایدار وصل شد: کشور=" +
+                        (if (region.isBlank()) "سریع‌ترین" else region))
+                return true
+            }
+            reasons += "${region.ifBlank { "fastest" }}: $reason"
+            if (region.isNotBlank() && region == chosen) prefs.edit()
+                .putString("psiphon_failed_region", region)
+                .putLong("psiphon_failed_at", System.currentTimeMillis()).apply()
             LogBus.log(LogSource.PSIPHON,
-                "این دسته سرور سایفون جواب نداد؛ سرور/کشور بعدی خودکار…")
+                "سایفون ${region.ifBlank { "سریع‌ترین" }} ناموفق — دلیل: $reason؛ کشور بعدی خودکار…")
             runCatching { psiphon?.stop() }; psiphon = null
-            delay(2_000)
+            psiphonConnected = false; psiphonSocksPort = 0
+            delay(3_000) // let the local SOCKS port release
         }
+        LogBus.log(LogSource.PSIPHON,
+            "همه کشورها ناموفق شدند: " + reasons.joinToString(" | "))
         return false
     }
 
     private suspend fun startPsiphonAttempt(
         upstreamUrl: String?, region: String, timeoutMs: Long,
-    ): Boolean {
+    ): Pair<Boolean, String> {
         psiphonConnected = false
         psiphonSocksPort = 0
+        @Volatile var lastDiag = ""
+        @Volatile var upstreamError = ""
+        @Volatile var connectedRegion = ""
+        @Volatile var availableRegions = ""
         val entries = runCatching {
             assets.open("psiphon_server_entries.txt").bufferedReader().readText()
         }.getOrDefault("")
@@ -635,8 +675,6 @@ class WolfVpnService : VpnService() {
         }
         val dir = File(filesDir, "psiphon").apply { mkdirs() }
         val config = org.json.JSONObject()
-            // Placeholder IDs documented by Psiphon for clients without
-            // their own channel (not credentials).
             .put("PropagationChannelId", "FFFFFFFFFFFFFFFF")
             .put("SponsorId", "1111111111111111")
             .put("ClientVersion", "1")
@@ -649,8 +687,11 @@ class WolfVpnService : VpnService() {
                 "https://s3.amazonaws.com//psiphon/web/mjr4-p23r-puwl/server_list_compressed")
             .put("LocalSocksProxyPort", PSIPHON_SOCKS_PORT)
             .put("DisableLocalHTTPProxy", true)
-            .put("EstablishTunnelTimeoutSeconds", 120)
-            .put("ConnectionWorkerPoolSize", 24)
+            // Internal establish timeout must stay below our attempt
+            // deadline, otherwise fallback attempts were cut early.
+            .put("EstablishTunnelTimeoutSeconds",
+                ((timeoutMs / 1000) - 15).coerceAtLeast(60))
+            .put("ConnectionWorkerPoolSize", 32)
             .put("TunnelPoolSize", 2)
             .put("EmitDiagnosticNotices", true)
         if (region.isNotBlank()) {
@@ -660,8 +701,6 @@ class WolfVpnService : VpnService() {
             LogBus.log(LogSource.PSIPHON, "کشور خروجی سایفون: سریع‌ترین (خودکار)")
         }
         if (!upstreamUrl.isNullOrBlank()) {
-            // Psiphon narrows itself to TCP protocols that can cross an
-            // upstream proxy when this is set.
             config.put("UpstreamProxyUrl", upstreamUrl)
             LogBus.log(LogSource.PSIPHON, "سایفون از داخل هاپ اول وصل می‌شود: $upstreamUrl")
         }
@@ -669,6 +708,7 @@ class WolfVpnService : VpnService() {
             override fun getContext(): android.content.Context = this@WolfVpnService
             override fun getPsiphonConfig(): String = config.toString()
             override fun onDiagnosticMessage(message: String) {
+                if (message.isNotBlank()) lastDiag = message.take(300)
                 LogBus.log(LogSource.PSIPHON, message)
             }
             override fun onListeningSocksProxyPort(port: Int) {
@@ -680,15 +720,22 @@ class WolfVpnService : VpnService() {
                 LogBus.log(LogSource.PSIPHON, "سایفون وصل شد")
             }
             override fun onUpstreamProxyError(message: String) {
-                LogBus.log(LogSource.PSIPHON, "خطای پروکسی بالادستی: $message")
+                upstreamError = message.take(300)
+                LogBus.log(LogSource.PSIPHON, "خطای پروکسی بالادستی (هاپ اول): $message")
             }
             override fun onAvailableEgressRegions(regions: MutableList<String>) {
+                availableRegions = regions.joinToString(",")
                 LogBus.log(LogSource.PSIPHON,
-                    "کشورهای موجود سایفون: ${regions.joinToString(",")}")
+                    "کشورهای موجود سایفون: $availableRegions")
+                if (region.isNotBlank() && region !in regions) {
+                    LogBus.log(LogSource.PSIPHON,
+                        "هشدار: $region در کشورهای موجود سایفون نیست؛ بعد از این تلاش کشور بعدی خودکار امتحان می‌شود")
+                }
                 getSharedPreferences("settings", MODE_PRIVATE).edit()
-                    .putString("psiphon_regions", regions.joinToString(",")).apply()
+                    .putString("psiphon_regions", availableRegions).apply()
             }
             override fun onConnectedServerRegion(region: String) {
+                connectedRegion = region
                 LogBus.log(LogSource.PSIPHON, "کشور سرور سایفون: $region")
                 if (region.isNotBlank()) {
                     getSharedPreferences("settings", MODE_PRIVATE).edit()
@@ -704,23 +751,63 @@ class WolfVpnService : VpnService() {
             val tunnel = ca.psiphon.PsiphonTunnel.newPsiphonTunnel(host)
             psiphon = tunnel
             tunnel.startTunneling(entries)
-            val deadline = System.currentTimeMillis() + timeoutMs
+            val startedAt = System.currentTimeMillis()
+            val deadline = startedAt + timeoutMs
+            var connectedSince = 0L
+            var probeFailures = 0
+            var lastProgressLog = startedAt
             while (System.currentTimeMillis() < deadline) {
                 if (psiphonConnected && psiphonSocksPort > 0) {
-                    val ms = SocksProbe.probe(psiphonSocksPort, timeoutMs = 10_000)
+                    if (connectedSince == 0L) connectedSince = System.currentTimeMillis()
+                    val ms = SocksProbe.probe(psiphonSocksPort, timeoutMs = 8_000)
                     if (ms != null) {
                         LogBus.log(LogSource.PSIPHON,
-                            "تست ترافیک واقعی از سایفون موفق (${ms}ms)")
-                        return true
+                            "تست ترافیک واقعی از سایفون موفق (${ms}ms) کشور=" +
+                                connectedRegion.ifBlank { region.ifBlank { "fastest" } })
+                        return true to "ok"
                     }
+                    probeFailures++
+                    LogBus.log(LogSource.PSIPHON,
+                        "سایفون وصل گزارش شد ولی تست ترافیک رد شد ($probeFailures)؛ ادامه تلاش…")
+                    // Connected but carrying no traffic is an unstable
+                    // server: move to the next country instead of
+                    // burning the whole deadline.
+                    if (probeFailures >= 3 &&
+                        System.currentTimeMillis() - connectedSince > 75_000) {
+                        return false to "متصل شد ولی ترافیک واقعی رد نشد " +
+                            "(سرور ناپایدار، probe=$probeFailures)"
+                    }
+                }
+                val now = System.currentTimeMillis()
+                if (now - lastProgressLog >= 30_000) {
+                    lastProgressLog = now
+                    LogBus.log(LogSource.PSIPHON,
+                        "در حال تلاش سایفون ${region.ifBlank { "fastest" }}: " +
+                            "${(now - startedAt) / 1000}/${timeoutMs / 1000} ثانیه، " +
+                            "connected=$psiphonConnected socks=$psiphonSocksPort" +
+                            if (lastDiag.isNotBlank()) " آخرین پیام: $lastDiag" else "")
                 }
                 delay(2_000)
             }
-            LogBus.log(LogSource.PSIPHON, "سایفون در مهلت مقرر وصل نشد")
-            false
+            val reason = when {
+                upstreamError.isNotBlank() ->
+                    "خطای هاپ اول/پروکسی بالادستی: $upstreamError"
+                region.isNotBlank() && availableRegions.isNotBlank() &&
+                    region !in availableRegions.split(",") ->
+                    "$region در لیست کشورهای موجود سایفون نبود ($availableRegions)"
+                psiphonConnected ->
+                    "متصل شد ولی تست ترافیک در مهلت موفق نشد (probe=$probeFailures)"
+                psiphonSocksPort == 0 ->
+                    "SOCKS محلی سایفون بالا نیامد؛ آخرین پیام: ${lastDiag.ifBlank { "—" }}"
+                else ->
+                    "در ${timeoutMs / 1000} ثانیه وصل نشد؛ آخرین پیام: ${lastDiag.ifBlank { "—" }}"
+            }
+            LogBus.log(LogSource.PSIPHON, "دلیل ناموفق شدن سایفون: $reason")
+            false to reason
         } catch (e: Throwable) {
-            LogBus.log(LogSource.PSIPHON, "شروع سایفون ناموفق: ${e.message}")
-            false
+            val reason = "شروع سایفون ناموفق: ${e.message}"
+            LogBus.log(LogSource.PSIPHON, reason)
+            false to reason
         }
     }
 
