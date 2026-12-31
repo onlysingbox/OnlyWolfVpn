@@ -286,6 +286,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
      * only the cores restart. Returns false after calling fail().
      */
     private suspend fun runStages(outboundJson: String, tunHeld: Boolean, retrying: Boolean = false): Boolean {
+        fatalConfigError = null
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         if (!prefs.getBoolean("aether_auto_default_v1", false)) {
             prefs.edit().putString("aether_protocol", "auto")
@@ -597,6 +598,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 }
                 chosen == "auto" -> {
                     addAll(masqueAttempts("h3", 6, 45_000))
+                    addAll(masqueAttempts("h2", 4, 60_000))
                     add(Attempt("gool", sni, "h3", "balanced", 120_000))
                     add(Attempt("gool", sni, "h3", "balanced", 120_000, nat64 = "off"))
                     add(Attempt("wg", sni, "none", "balanced", 75_000,
@@ -694,9 +696,10 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             val logBaseline = LogBus.lines.value
             aether = startAether(
                 protocol, attempt.scan, attempt.sni, attempt.transport,
-                fragment || attempt.forceFragment,
+                fragment || attempt.forceFragment ||
+                    protocol == "wg" || protocol == "gool-classic",
                 useFixedPeer = !attempt.freshPeer,
-                quickReconnect = if (attempt.freshPeer) false else null,
+                quickReconnect = false,
                 noizeOverride = attempt.noize,
                 peerOverride = attempt.peer,
                 nat64Override = attempt.nat64,
@@ -1910,7 +1913,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
      *  over MASQUE H3 keeps 1400; Gool double-WG gets 1240. */
     private fun autoMtu(): Int {
         val mtu = when {
-            engine == "psiphon" || engine == "tor" -> 1280
+            engine == "psiphon" -> 1280
             engine == "wireguard" -> 1280
             engine == "openvpn" -> ovpnMtu.coerceIn(1240, 1400)
             lastProtocol == "gool" || lastProtocol == "gool-classic" -> 1240

@@ -30,7 +30,7 @@ object SocksProbe {
     suspend fun probe(socksPort: Int, timeoutMs: Int = 10_000): Long? =
         withContext(Dispatchers.IO) {
             for (url in URLS) {
-                probeUrl(socksPort, url, minOf(timeoutMs, 4_000))?.let { return@withContext it }
+                probeUrl(socksPort, url, timeoutMs)?.let { return@withContext it }
             }
             null
         }
