@@ -563,7 +563,7 @@ class WolfVpnService : VpnService() {
                 if (aether?.isAlive == true && stableMs != null) {
                     LogBus.log(LogSource.SYSTEM,
                         "Aether با پروتکل ${protocolName(protocol)} وصل شد" +
-                            " و پایدار است (${stableMs}ms)"))
+                            " و پایدار است (${stableMs}ms)")
                     saveBestEndpoint(protocol)
                     if (protocol == "masque") {
                         // Remember the winner WITHOUT overwriting the
