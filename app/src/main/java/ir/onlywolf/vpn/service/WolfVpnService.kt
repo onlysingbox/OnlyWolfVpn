@@ -689,12 +689,19 @@ class WolfVpnService : VpnService() {
                 "https://s3.amazonaws.com//psiphon/web/mjr4-p23r-puwl/server_list_compressed")
             .put("LocalSocksProxyPort", PSIPHON_SOCKS_PORT)
             .put("DisableLocalHTTPProxy", true)
-            // Internal establish timeout must stay below our attempt
-            // deadline, otherwise fallback attempts were cut early.
-            .put("EstablishTunnelTimeoutSeconds",
-                ((timeoutMs / 1000) - 15).coerceAtLeast(60))
-            .put("ConnectionWorkerPoolSize", 32)
-            .put("TunnelPoolSize", 2)
+            // 0 = never halt the controller: after a tunnel drops
+            // (~5 min in build 111) Psiphon must keep re-establishing
+            // the SAME region itself instead of exiting. Our own
+            // attempt deadline above still bounds initial connect.
+            .put("EstablishTunnelTimeoutSeconds", 0)
+            // 32 parallel workers through one MASQUE hop overload it;
+            // 16 is plenty. Pool of 3 tunnels: if one DE server dies,
+            // traffic multiplexes over the others without a drop.
+            .put("ConnectionWorkerPoolSize", 16)
+            .put("TunnelPoolSize", 3)
+            // Explicit SSH keepalive (1-2 min) so idle NAT/MASQUE
+            // mappings are refreshed before they expire.
+            .put("DisablePeriodicSshKeepAlive", false)
             .put("EmitDiagnosticNotices", true)
         if (region.isNotBlank()) {
             config.put("EgressRegion", region)
@@ -1536,7 +1543,9 @@ class WolfVpnService : VpnService() {
         // 1400 for every engine: the old 8500 jumbo MTU fragmented
         // badly through TCP tunnels (Psiphon/Tor) and made Telegram
         // connect/drop repeatedly.
-        val mtu = 1400
+        // Psiphon nests SSH inside MASQUE: 1280 avoids fragmentation
+        // stalls on that double encapsulation; others keep 1400.
+        val mtu = if (engine == "psiphon") 1280 else 1400
         LogBus.log(LogSource.TUN, "starting TUN mtu=$mtu sdk=${Build.VERSION.SDK_INT}")
         val builder = Builder()
             .setSession("OnlyWolfVpn")
@@ -1598,8 +1607,8 @@ class WolfVpnService : VpnService() {
             misc:
               log-level: warn
               connect-timeout: 15000
-              tcp-read-write-timeout: 600000
-              udp-read-write-timeout: 120000
+              tcp-read-write-timeout: 1800000
+              udp-read-write-timeout: 300000
             """.trimIndent()
         )
         val tp = TProxyService()
@@ -1617,10 +1626,11 @@ class WolfVpnService : VpnService() {
             var probeFailures = 0
             var recoveries = 0
             var psiphonDownChecks = 0
+            var tick = 0
             while (isActive && _state.value.isUp &&
                 _state.value !is ConnectionState.KillSwitch
             ) {
-                delay(5_000)
+                delay(5_000); tick++
                 if (_state.value !is ConnectionState.Connected) continue
                 val firstHopAlive = firstHopProxy != null || aether?.isAlive == true
                 val engineAlive = when (engine) {
@@ -1635,26 +1645,30 @@ class WolfVpnService : VpnService() {
                 // instead of tearing the whole tunnel down.
                 if (engine == "psiphon" && firstHopAlive && !engineAlive) {
                     psiphonDownChecks++
-                    LogBus.log(LogSource.PSIPHON,
-                        "سایفون موقتاً قطع گزارش شد ($psiphonDownChecks/3)؛ منتظر اتصال مجدد داخلی…")
-                    if (psiphonDownChecks < 3) continue
+                    if (psiphonDownChecks == 1 || psiphonDownChecks % 6 == 0)
+                        LogBus.log(LogSource.PSIPHON,
+                            "سایفون موقتاً قطع گزارش شد ($psiphonDownChecks/12)؛ منتظر اتصال مجدد داخلی خودش (همان کشور)…")
+                    if (psiphonDownChecks < 12) continue
                 } else if (engineAlive) {
                     psiphonDownChecks = 0
                 }
                 if (!firstHopAlive || !engineAlive) {
                     reason = "هسته ${if (!firstHopAlive) "Aether" else engine.uppercase()} قطع شد"
+                } else if (engine == "psiphon" && tick % 4 != 0) {
+                    // Probe Psiphon every 20s, not 5s: the probe is
+                    // also keepalive traffic through Aether+Psiphon,
+                    // but 5s probing overloaded the nested tunnel.
+                    continue
                 } else {
-                    // Aether reconnects internally (WG stale/reconnect);
-                    // a few failed probes are transient, not kill switch.
                     val ms = SocksProbe.probe(finalSocksPort, timeoutMs = 8_000)
                     if (ms == null) {
                         probeFailures++
                         LogBus.log(
                             LogSource.SYSTEM,
-                            "پروب سلامت تونل ناموفق ($probeFailures/6)؛ " +
+                            "پروب سلامت تونل ناموفق ($probeFailures)؛ " +
                                 "منتظر اتصال مجدد داخلی Aether…",
                         )
-                        val threshold = if (engine == "psiphon") 12 else 6
+                        val threshold = if (engine == "psiphon") 6 else 6 // psiphon: 6x20s=2min
                         if (probeFailures >= threshold) {
                             reason = "ترافیک تونل قطع شد ($threshold پروب ناموفق)"
                         }
@@ -1670,12 +1684,32 @@ class WolfVpnService : VpnService() {
                     // keeping Aether, TUN and hev up on the same
                     // SOCKS port so apps see a short pause, not a
                     // full tunnel teardown.
-                    val recovered = if (engine == "psiphon" && recoveries == 1) {
-                        recoverPsiphonOnly(reason) || recoverTunnel(reason)
+                    var recovered = if (engine == "psiphon" && recoveries <= 3) {
+                        // Same Germany, fresh servers, Aether+TUN held.
+                        recoverPsiphonOnly(reason)
                     } else {
                         recoverTunnel(reason)
                     }
-                    if (recoveries > 3 || !recovered) {
+                    if (engine == "psiphon") {
+                        // Never full-disconnect/kill-switch on a
+                        // Psiphon drop: TUN stays held (no leak) and
+                        // recovery cycles psiphon-only -> full ->
+                        // psiphon-only with backoff until it is back
+                        // or the user disconnects (cancels this job).
+                        var cycle = 0
+                        while (!recovered && isActive &&
+                            _state.value.isUp) {
+                            cycle++
+                            LogBus.log(LogSource.PSIPHON,
+                                "بازیابی سایفون هنوز موفق نشده (چرخه $cycle)؛ TUN نگه داشته شد، ۱۵ ثانیه بعد دوباره همان آلمان…")
+                            delay(15_000)
+                            recovered = if (cycle % 3 == 0)
+                                recoverTunnel(reason)
+                            else recoverPsiphonOnly(reason)
+                        }
+                        if (!recovered) break
+                        recoveries = 0; psiphonDownChecks = 0
+                    } else if (recoveries > 3 || !recovered) {
                         enterKillSwitch(
                             "$reason؛ بازیابی خودکار بعد از $recoveries تلاش موفق نشد",
                         )
