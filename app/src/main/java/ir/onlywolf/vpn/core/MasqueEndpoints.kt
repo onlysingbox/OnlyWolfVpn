@@ -41,11 +41,36 @@ object MasqueEndpoints {
         return seeds.distinct()
     }
 
-    /** WireGuard seed endpoints across WARP ranges + open ports. */
-    fun wireGuardSeeds(): List<String> = listOf(
-        "162.159.192.1:443", "188.114.96.1:53", "188.114.97.1:123",
-        "162.159.193.1:2408", "162.159.195.1:2408", "188.114.98.1:500",
-        "188.114.99.1:1701", "162.159.194.1:4500", "162.159.196.1:854",
-        "188.114.96.2:2408", "162.159.192.2:443", "188.114.97.2:53",
-    )
+    val wireGuardPorts = listOf(
+        2408, 443, 53, 123, 500, 1701, 4500, 854, 859, 864, 878, 880,
+        890, 891, 894, 903, 908, 928, 934, 939, 942, 943, 945, 946,
+        955, 968, 987, 988, 1002, 1010, 1014, 1018, 1070, 1074, 1180,
+        1387, 1843, 2371, 2506, 3138, 3476, 3581, 3854, 4177, 4198,
+        4233, 5765, 5956, 7103, 7152, 7156, 7281, 7559, 8319, 8742,
+        8854, 8886)
+
+    /**
+     * WireGuard seed endpoints across all WARP ranges
+     * (162.159.192-199, 188.114.96-99) rotating open ports, so a
+     * filtered IP/port in Iran rotates to open neighbours.
+     */
+    fun wireGuardSeeds(count: Int = 24): List<String> {
+        val priority = listOf(
+            "162.159.192.1:443", "188.114.96.1:53", "188.114.97.1:123",
+            "162.159.193.1:2408", "162.159.195.1:2408",
+            "188.114.98.1:500", "188.114.99.1:1701",
+            "162.159.194.1:4500", "162.159.196.1:854",
+        )
+        val hosts = masqueHosts
+        val seeds = priority.toMutableList()
+        var i = 0
+        while (seeds.size < count) {
+            val host = hosts[i % hosts.size]
+            val port = wireGuardPorts[(i / hosts.size + i) % wireGuardPorts.size]
+            val seed = "$host:$port"
+            if (seed !in seeds) seeds.add(seed)
+            i++
+        }
+        return seeds.take(count)
+    }
 }

@@ -657,6 +657,12 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     add(Attempt("wg", sni, "none", "balanced", 45_000,
                         freshPeer = true, noize = "aggressive",
                         peer = "188.114.96.1:53"))
+                    // Expanded WG ranges/ports rotation for Iran.
+                    MasqueEndpoints.wireGuardSeeds(8).drop(2).forEach { seed ->
+                        add(Attempt("wg", sni, "none", "balanced", 40_000,
+                            freshPeer = true, noize = "aggressive",
+                            peer = seed))
+                    }
                     if (fallback) {
                         addAll(masqueAttempts("h3", 3, 45_000))
                         add(Attempt("gool", sni, "h3", "balanced", 120_000))
@@ -1494,6 +1500,9 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     Stage("پورت 2408 روی 162.159.193.1", "balanced", "balanced", "162.159.193.1:2408", 45_000),
                     Stage("پورت 500 روی 188.114.98.1", "balanced", "aggressive", "188.114.98.1:500", 45_000),
                     Stage("پورت 1701 روی 188.114.99.1", "balanced", "aggressive", "188.114.99.1:1701", 45_000),
+                ) + MasqueEndpoints.wireGuardSeeds(16).drop(9).map { seed ->
+                    Stage("اندپوینت وایرگارد $seed", "balanced", "aggressive", seed, 40_000)
+                } + listOf(
                     Stage("اسکن ironclad + نویز aggressive", "ironclad", "aggressive", null, 240_000),
                     Stage("اسکن stealth + نویز light", "stealth", "light", null, 240_000),
                 ) else if (protocol == "masque") listOf(
