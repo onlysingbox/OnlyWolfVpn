@@ -140,7 +140,7 @@ private fun WolfApp() {
                 .putString("aether_sni", "")
                 .putString("aether_opener", "auto")
                 .putString("aether_nat64", "auto")
-                .putBoolean("aether_fragment", true)
+                .putBoolean("aether_fragment", false)
                 .putBoolean("aether_fallback", true)
                 .putBoolean("aether_endpoint_auto", true)
                 .putBoolean("aether_auto_default_v2", true).apply()
@@ -154,7 +154,17 @@ private fun WolfApp() {
     var aetherFallback by remember { mutableStateOf(prefs.getBoolean("aether_fallback", true)) }
     var aetherSni by remember { mutableStateOf(prefs.getString("aether_sni", "") ?: "") }
     var aetherTransport by remember { mutableStateOf(prefs.getString("aether_transport", "auto") ?: "auto") }
-    var aetherFragment by remember { mutableStateOf(prefs.getBoolean("aether_fragment", true)) }
+    // Fragmentation is OFF by default until Omid turns it on
+    // (toggle, or a mode that needs it: Anti-DPI/WireGuard/Gool).
+    // One-time reset: earlier builds defaulted it on.
+    remember {
+        if (!prefs.getBoolean("aether_fragment_default_off_v1", false)) {
+            prefs.edit().putBoolean("aether_fragment", false)
+                .putBoolean("aether_fragment_default_off_v1", true).apply()
+        }
+        true
+    }
+    var aetherFragment by remember { mutableStateOf(prefs.getBoolean("aether_fragment", false)) }
     var aetherOpener by remember { mutableStateOf(prefs.getString("aether_opener", "auto") ?: "auto") }
     var aetherNat64 by remember { mutableStateOf(prefs.getString("aether_nat64", "auto") ?: "auto") }
     var engine by remember {

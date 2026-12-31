@@ -600,7 +600,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         val fallback = prefs.getBoolean("aether_fallback", true)
         val transport = prefs.getString("aether_transport", "auto")
             ?.takeIf { it in listOf("auto", "h2", "h3", "none") } ?: "auto"
-        val fragment = prefs.getBoolean("aether_fragment", true)
+        val fragment = prefs.getBoolean("aether_fragment", false)
         // User pick first, then the curated healthy catalog. Legacy
         // installs may hold a whole reordered list; its first entry
         // is the remembered winner and stays first.
@@ -644,14 +644,13 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // Aether's own balanced scan (the working path).
                     0 -> Attempt("masque", name, tr, "balanced",
                         minOf(timeout, 40_000),
-                        freshPeer = tr == "h2", forceFragment = tr == "h2")
+                        freshPeer = tr == "h2")
                     1 -> Attempt("masque", name, tr, "thorough",
                         minOf(timeout, 45_000),
-                        freshPeer = true, forceFragment = tr == "h2")
+                        freshPeer = true)
                     else -> Attempt("masque", name, tr, "balanced",
                         30_000, freshPeer = true,
-                        peer = seeds[(i - 2) % seeds.size],
-                        forceFragment = tr == "h2")
+                        peer = seeds[(i - 2) % seeds.size])
                 }
             }
         }
@@ -695,8 +694,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     sniPool.take(4).forEachIndexed { i, name ->
                         add(Attempt("masque", name, "h2", "balanced",
                             45_000, freshPeer = true,
-                            peer = h2Seeds[i % h2Seeds.size],
-                            forceFragment = true))
+                            peer = h2Seeds[i % h2Seeds.size]))
                     }
                     if (fallback) {
                         add(Attempt("gool", sni, "h3", "balanced", 90_000, nat64 = "off"))
@@ -761,7 +759,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 "تلاش Aether ${index + 1}/${attempts.size}: " +
                     "${protocolName(protocol)} اسکن=${attempt.scan} " +
                     "SNI=${attempt.sni} ترنسپورت=${attempt.transport.uppercase()}" +
-                    if (attempt.transport == "h2") " + Fragment" else "")
+                    if (fragment && attempt.transport == "h2") " + Fragment" else "")
             if (protocol != "masque" && !identityExists(protocol)) {
                 registerIdentities(protocol)
             }
@@ -1559,7 +1557,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         val sni = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "").first()
         val transport = prefs.getString("aether_transport", "auto")
             ?.takeIf { it in listOf("auto", "h2", "h3", "none") } ?: "auto"
-        val fragment = prefs.getBoolean("aether_fragment", true)
+        val fragment = prefs.getBoolean("aether_fragment", false)
         _endpointScan.value = EndpointScanState(
             running = true, protocol = protocol,
             message = (if (phase != null) "$phase\n" else "") + "در حال اسکن ${protocolName(protocol)} برای بهترین اندپوینت… ($scan، ممکن است چند دقیقه طول بکشد)",
@@ -1623,7 +1621,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                         "Find Best Endpoint مرحله ${stageIndex + 1}/${stages.size}: ${stage.label}",
                     )
                     scanProcess = startAether(
-                        protocol, stage.scan, sni, stage.transport ?: transport, fragment || stage.transport == "h2",
+                        protocol, stage.scan, sni, stage.transport ?: transport, fragment,
                         bindPort = SCAN_SOCKS_PORT,
                         useFixedPeer = false,
                         quickReconnect = false,

@@ -258,10 +258,10 @@ fun SettingsScreen(
                     val faD: String, val enD: String, val proto: String,
                     val transport: String, val fragment: Boolean, val scan: String)
                 val modes = listOf(
-                    Mode("🤖","خودکار","Auto","همه‌چیز خودکار: پروتکل، ترنسپورت، SNI و اندپوینت بهترین خودش انتخاب می‌شود","Everything auto: protocol, transport, SNI and endpoint pick the best themselves","auto","auto",true,"auto"),
+                    Mode("🤖","خودکار","Auto","همه‌چیز خودکار: پروتکل، ترنسپورت، SNI و اندپوینت بهترین خودش انتخاب می‌شود","Everything auto: protocol, transport, SNI and endpoint pick the best themselves","auto","auto",false,"auto"),
                     Mode("⚡","سریع","Fast","MASQUE H3 + اسکن turbo؛ کمترین تأخیر","MASQUE H3 + turbo scan; lowest latency","masque","h3",false,"turbo"),
                     Mode("🛡️","ضد فیلتر","Anti-DPI","اول MASQUE H3 با چرخش SNI، بعد H2 + فرگمنت TLS روی چند اندپوینت","MASQUE H3 SNI rotation first, then H2 + TLS fragment on several endpoints","masque","h2",true,"balanced"),
-                    Mode("🔄","خودکار کامل","Full Auto","MASQUE ← Gool ← WireGuard ← Classic","MASQUE → Gool → WireGuard → Classic","auto","h3",true,"balanced"),
+                    Mode("🔄","خودکار کامل","Full Auto","MASQUE ← Gool ← WireGuard ← Classic","MASQUE → Gool → WireGuard → Classic","auto","h3",false,"balanced"),
                     Mode("🐺","Gool","Gool","WireGuard روی MASQUE","WireGuard over MASQUE","gool","h3",true,"balanced"),
                     Mode("🔐","WireGuard","WireGuard","وایرگارد مستقیم + نویز aggressive + پورت 443/53","Direct WireGuard + aggressive noize + ports 443/53","wg","none",true,"balanced"),
                 )
