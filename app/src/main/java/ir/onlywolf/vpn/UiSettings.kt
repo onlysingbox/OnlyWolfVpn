@@ -257,10 +257,10 @@ fun SettingsScreen(
                     val transport: String, val fragment: Boolean, val scan: String)
                 val modes = listOf(
                     Mode("⚡","سریع","Fast","MASQUE H3 + اسکن turbo؛ کمترین تأخیر","MASQUE H3 + turbo scan; lowest latency","masque","h3",false,"turbo"),
-                    Mode("🛡️","ضد فیلتر","Anti-DPI","MASQUE H2 + فرگمنت TLS + چرخش SNI","MASQUE H2 + TLS fragment + SNI rotation","masque","h2",true,"ironclad"),
+                    Mode("🛡️","ضد فیلتر","Anti-DPI","MASQUE H2 + فرگمنت TLS + چرخش SNI سالم، بعد H3","MASQUE H2 + TLS fragment + healthy SNI rotation, then H3","masque","h2",true,"balanced"),
                     Mode("🔄","خودکار UAC","UAC Auto","MASQUE ← Gool ← WireGuard ← Classic","MASQUE → Gool → WireGuard → Classic","auto","h3",true,"balanced"),
                     Mode("🐺","Gool","Gool","WireGuard روی MASQUE","WireGuard over MASQUE","gool","h3",true,"balanced"),
-                    Mode("🔐","WireGuard","WireGuard","وایرگارد مستقیم + اسکن کامل","Direct WireGuard + thorough scan","wg","none",true,"thorough"),
+                    Mode("🔐","WireGuard","WireGuard","وایرگارد مستقیم + نویز aggressive + پورت 443/53","Direct WireGuard + aggressive noize + ports 443/53","wg","none",true,"balanced"),
                 )
                 modes.forEach { m ->
                     val selected = aetherProtocol == m.proto &&
@@ -466,22 +466,91 @@ fun SettingsScreen(
             Column {
                 Text(strings.aetherSni, color = palette.text, fontSize = 16.sp,
                     fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (fa) "یک SNI سالم انتخاب کن؛ لیست مخفی است، روی فلش بزن باز می‌شود. هنگام اتصال اگر انتخابت رد نشد، بقیه لیست خودکار تست می‌شوند"
+                    else "Pick one healthy SNI; the list is collapsed, tap the arrow to open it. If your pick fails, the rest are auto-tested",
+                    color = palette.subText, fontSize = 12.sp)
                 Spacer(Modifier.height(10.dp))
-                val sniValid = true
+                val selectedSni = ir.onlywolf.vpn.core.SniCatalog
+                    .parse(aetherSni).firstOrNull()
+                var sniOpen by remember { mutableStateOf(false) }
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Cyan.copy(alpha = 0.14f))
+                        .border(1.dp, Cyan, RoundedCornerShape(14.dp))
+                        .clickable { sniOpen = !sniOpen }
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(selectedSni ?: if (fa) "خودکار (چرخش لیست سالم)" else "Auto (healthy list rotation)",
+                        color = palette.text, fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f))
+                    Text(if (sniOpen) "▲" else "▼", color = Cyan,
+                        fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+                if (sniOpen) {
+                    Spacer(Modifier.height(8.dp))
+                    Column(
+                        modifier = Modifier.fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState())
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(1.dp, palette.subText.copy(alpha = 0.3f),
+                                RoundedCornerShape(14.dp))
+                            .padding(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selectedSni == null)
+                                    Cyan.copy(alpha = 0.18f) else Color.Transparent)
+                                .clickable { onSniChange(""); sniOpen = false }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(if (fa) "🔄 خودکار (چرخش لیست سالم)" else "🔄 Auto (healthy list rotation)",
+                                color = palette.text, fontSize = 14.sp,
+                                modifier = Modifier.weight(1f))
+                            if (selectedSni == null) Text("✓", color = Cyan,
+                                fontWeight = FontWeight.Bold)
+                        }
+                        ir.onlywolf.vpn.core.SniCatalog.entries.forEach { e ->
+                            val sel = e.domain == selectedSni
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (sel) Cyan.copy(alpha = 0.18f)
+                                                else Color.Transparent)
+                                    .clickable {
+                                        onSniChange(e.domain); sniOpen = false
+                                    }
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(e.domain, color = palette.text,
+                                    fontSize = 14.sp,
+                                    fontWeight = if (sel) FontWeight.Bold
+                                                 else FontWeight.Normal,
+                                    modifier = Modifier.weight(1f))
+                                Text(if (fa) e.groupFa else e.groupEn,
+                                    color = palette.subText, fontSize = 11.sp)
+                                if (sel) Text("  ✓", color = Cyan,
+                                    fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = aetherSni,
                     onValueChange = { onSniChange(it) },
-                    placeholder = { Text("www.cloudflare.com, consumer-masque.cloudflareclient.com") },
-                    singleLine = false,
-                    minLines = 2,
+                    placeholder = { Text("chatgpt.com") },
+                    label = { Text(if (fa) "SNI دستی (اختیاری)" else "Custom SNI (optional)") },
+                    singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    if (fa) "لیست دامنه‌های SNI (با کاما جدا کن؛ خالی = لیست داخلی). هنگام اتصال خودکار یکی‌یکی تست واقعی می‌شوند و بهترین انتخاب و اول لیست ذخیره می‌شود"
-                    else "SNI domain list (comma-separated; empty = built-in). On connect each is real-traffic tested and the best is selected and saved first",
-                    color = if (sniValid) palette.subText else Red,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 6.dp),
                 )
             }
         }

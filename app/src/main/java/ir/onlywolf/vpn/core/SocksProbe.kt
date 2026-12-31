@@ -8,18 +8,31 @@ import java.net.Proxy
 import java.net.URL
 
 /**
- * Real-traffic probe through a local SOCKS5 proxy. Returns elapsed ms on
- * success, null on any failure. This is the gate between connection stages:
- * a core counts as "connected" only when this succeeds through it.
+ * Real-traffic probe through a local SOCKS5 proxy.
+ *
+ * Any HTTP response at all (even 403/404) proves bytes crossed the
+ * tunnel: a WARP exit geolocated in Iran (loc=IR, warp=on) can get
+ * 403 from cloudflare.com/google while the tunnel is perfectly
+ * healthy, and the old 200..399-only check then killed a validated
+ * WireGuard tunnel (exit code 143 = our own SIGTERM). Plain-HTTP
+ * endpoints are included because some exits/networks break the
+ * HTTPS probes while carrying traffic fine.
  */
 object SocksProbe {
-    private const val TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
-    private const val GEN204_URL = "https://www.google.com/generate_204"
+    private val URLS = listOf(
+        "https://www.cloudflare.com/cdn-cgi/trace",
+        "https://cp.cloudflare.com/generate_204",
+        "http://connectivitycheck.gstatic.com/generate_204",
+        "http://neverssl.com/",
+        "https://www.google.com/generate_204",
+    )
 
     suspend fun probe(socksPort: Int, timeoutMs: Int = 10_000): Long? =
         withContext(Dispatchers.IO) {
-            probeUrl(socksPort, TRACE_URL, timeoutMs)
-                ?: probeUrl(socksPort, GEN204_URL, timeoutMs)
+            for (url in URLS) {
+                probeUrl(socksPort, url, timeoutMs)?.let { return@withContext it }
+            }
+            null
         }
 
     private fun probeUrl(socksPort: Int, url: String, timeoutMs: Int): Long? {
@@ -33,9 +46,13 @@ object SocksProbe {
             conn.instanceFollowRedirects = false
             conn.setRequestProperty("User-Agent", "OnlyWolfVpn/0.1")
             val code = conn.responseCode
-            // Drain a little so the transfer really happens.
-            runCatching { conn.inputStream.use { it.read(ByteArray(512)) } }
-            if (code in 200..399) System.currentTimeMillis() - start else null
+            runCatching {
+                (if (code in 200..399) conn.inputStream else conn.errorStream)
+                    ?.use { it.read(ByteArray(512)) }
+            }
+            // 407 would mean the proxy itself demands auth (not our
+            // local cores); anything else is a real server answer.
+            if (code > 0 && code != 407) System.currentTimeMillis() - start else null
         } catch (e: Exception) {
             null
         } finally {

@@ -24,6 +24,7 @@ import ir.onlywolf.vpn.core.ProxyBridge
 import ir.onlywolf.vpn.core.ProxySettings
 import ir.onlywolf.vpn.core.LogBus
 import ir.onlywolf.vpn.core.LogSource
+import ir.onlywolf.vpn.core.SniCatalog
 import ir.onlywolf.vpn.core.SocksProbe
 import ir.onlywolf.vpn.core.XrayConfig
 import kotlinx.coroutines.CancellationException
@@ -362,126 +363,188 @@ class WolfVpnService : VpnService() {
         return true
     }
 
-    /** Aether first-hop stage with protocol fallback (unchanged logic). */
+    /**
+     * Aether first-hop stage.
+     *
+     * Fixes from Omid's log (build 103): WireGuard DID validate
+     * (188.114.99.210:1180, exit 104.28.246.161 IR via EVN, warp=on)
+     * and then exited code=143 — our own stop after the stability
+     * probe failed. An IR-geolocated WARP exit is still a working
+     * tunnel, so a validated Aether log line is now accepted as
+     * proof and the stability probe can never kill it alone.
+     * Anti-DPI (MASQUE H2) previously waited up to 300s (ironclad)
+     * on the first SNI with a pinned H3 endpoint; attempts are now
+     * short, fresh-scanned, fragment-forced, and fall back to the
+     * proven MASQUE H3 before other protocols.
+     */
     private suspend fun startAetherStage(
         prefs: android.content.SharedPreferences,
     ): Boolean {
         val chosen = prefs.getString("aether_protocol", "auto") ?: "auto"
         val scan = prefs.getString("aether_scan", "balanced") ?: "balanced"
         val fallback = prefs.getBoolean("aether_fallback", true)
-        val sni = validSni(prefs.getString("aether_sni", "") ?: "")
         val transport = prefs.getString("aether_transport", "h3")
             ?.takeIf { it in listOf("h2", "h3", "none") } ?: "h3"
         val fragment = prefs.getBoolean("aether_fragment", true)
-        // UAC-style SNI rotation: MASQUE retries with other
-        // gateway-accepted SNI names (fake/wrong-seq spoofing needs
-        // root/raw sockets and is impossible on Android; rotating
-        // the real TLS SNI + fragmentation is the socket-level
-        // equivalent). Triple = protocol, rescan, sniOverride.
-        val userSnis = (prefs.getString("aether_sni", "") ?: "")
-            .split(',', ';', '\n', ' ')
-            .map { validSni(it) }.filter { it.isNotBlank() }
-        val sniPool = (userSnis + listOf(
-            "consumer-masque.cloudflareclient.com",
-            "www.cloudflare.com", "cloudflareaccess.com",
-            "warp.cloudflare.com", "chatgpt.com", "www.chatgpt.com",
-            "chat.openai.com", "speed.cloudflare.com",
-            "www.speedtest.net", "github.com", "chess.com",
-            "grok.com", "npmjs.com")).distinct().take(64)
+        // User pick first, then the curated healthy catalog. Legacy
+        // installs may hold a whole reordered list; its first entry
+        // is the remembered winner and stays first.
+        val sniPool = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "")
+        val sni = sniPool.first()
         LogBus.log(LogSource.SYSTEM,
-            "لیست SNI برای تست خودکار: ${sniPool.joinToString(", ")}")
-        val protocols: List<Triple<String, Boolean, String>> =
-            if (chosen == "auto") buildList {
-                sniPool.take(12).forEach { add(Triple("masque", false, it)) }
-                add(Triple("gool", false, sni))
-                add(Triple("wg", false, sni))
-                add(Triple("gool-classic", false, sni))
-            } else buildList {
-                if (chosen == "masque") sniPool.take(12).forEach {
-                    add(Triple("masque", false, it))
-                } else {
-                    add(Triple(chosen, false, sni))
-                    add(Triple(chosen, true, sni))
+            "SNI انتخابی: $sni — لیست چرخش (${sniPool.size}): " +
+                sniPool.take(12).joinToString(", "))
+
+        data class Attempt(
+            val protocol: String, val sni: String, val transport: String,
+            val scan: String, val timeoutMs: Long,
+            val freshPeer: Boolean = false,
+            val noize: String? = null, val peer: String? = null,
+            val forceFragment: Boolean = false,
+        )
+        fun masqueAttempts(tr: String, count: Int, timeout: Long) =
+            sniPool.take(count).map {
+                Attempt("masque", it, tr, "balanced", timeout,
+                    freshPeer = tr == "h2", forceFragment = tr == "h2")
+            }
+        val attempts: List<Attempt> = buildList {
+            when {
+                chosen == "auto" -> {
+                    addAll(masqueAttempts("h3", 6, 45_000))
+                    add(Attempt("gool", sni, "h3", "balanced", 120_000))
+                    add(Attempt("wg", sni, "none", "balanced", 75_000,
+                        freshPeer = true, noize = "aggressive"))
+                    add(Attempt("gool-classic", sni, "none", "balanced",
+                        120_000, noize = "aggressive"))
                 }
-                if (fallback) {
-                    listOf("masque", "gool", "wg", "gool-classic")
-                        .filter { it != chosen }
-                        .forEach { add(Triple(it, false, sni)) }
+                chosen == "masque" && transport == "h2" -> {
+                    // Anti-DPI: short fresh H2 tries per SNI, then the
+                    // H3 path that is proven on Omid's networks.
+                    addAll(masqueAttempts("h2", 8, 45_000))
+                    addAll(masqueAttempts("h3", 3, 45_000))
+                    if (fallback) {
+                        add(Attempt("gool", sni, "h3", "balanced", 120_000))
+                        add(Attempt("wg", sni, "none", "balanced", 75_000,
+                            freshPeer = true, noize = "aggressive"))
+                    }
+                }
+                chosen == "masque" -> {
+                    addAll(masqueAttempts(
+                        if (transport == "none") "h3" else transport, 8, 45_000))
+                    if (fallback) {
+                        add(Attempt("gool", sni, "h3", "balanced", 120_000))
+                        add(Attempt("wg", sni, "none", "balanced", 75_000,
+                            freshPeer = true, noize = "aggressive"))
+                    }
+                }
+                chosen == "wg" -> {
+                    // Fresh scans + aggressive noize + DNS/NTP ports
+                    // Aether's own scan does not try. No pinned dead
+                    // endpoint, no 180s waits.
+                    add(Attempt("wg", sni, "none", "balanced", 75_000,
+                        freshPeer = true, noize = "aggressive"))
+                    add(Attempt("wg", sni, "none", "thorough", 90_000,
+                        freshPeer = true, noize = "aggressive"))
+                    add(Attempt("wg", sni, "none", "balanced", 45_000,
+                        freshPeer = true, noize = "aggressive",
+                        peer = "162.159.192.1:443"))
+                    add(Attempt("wg", sni, "none", "balanced", 45_000,
+                        freshPeer = true, noize = "aggressive",
+                        peer = "188.114.96.1:53"))
+                    if (fallback) {
+                        addAll(masqueAttempts("h3", 3, 45_000))
+                        add(Attempt("gool", sni, "h3", "balanced", 120_000))
+                    }
+                }
+                else -> {
+                    add(Attempt(chosen, sni, transport, scan, 150_000,
+                        noize = if (chosen == "gool-classic") "aggressive" else null))
+                    add(Attempt(chosen, sni, transport, "thorough", 150_000,
+                        freshPeer = true,
+                        noize = if (chosen == "gool-classic") "aggressive" else null))
+                    if (fallback) addAll(masqueAttempts("h3", 3, 45_000))
                 }
             }
-        if (chosen == "auto") {
-            LogBus.log(LogSource.SYSTEM,
-                "حالت خودکار (Auto): اول MASQUE H3، بعد Gool، WireGuard و Gool Classic")
         }
-        for ((index, attempt) in protocols.withIndex()) {
-            val (protocol, rescan, attemptSni) = attempt
+        for ((index, attempt) in attempts.withIndex()) {
+            val protocol = attempt.protocol
             LogBus.log(LogSource.SYSTEM,
-                "تلاش Aether با پروتکل ${protocolName(protocol)} و اسکن $scan و SNI=$attemptSni و ترنسپورت ${if (transport == "none") "Nothing (پیش‌فرض Aether)" else transport.uppercase()}" +
-                    if (transport == "h2" && fragment) " + Fragment" else "" +
-                    if (protocols.size > 1) " (${index + 1}/${protocols.size})" else "")
+                "تلاش Aether ${index + 1}/${attempts.size}: " +
+                    "${protocolName(protocol)} اسکن=${attempt.scan} " +
+                    "SNI=${attempt.sni} ترنسپورت=${attempt.transport.uppercase()}" +
+                    if (attempt.transport == "h2") " + Fragment" else "")
             if (protocol != "masque" && !identityExists(protocol)) {
                 registerIdentities(protocol)
             }
             val logBaseline = LogBus.lines.value
             aether = startAether(
-                protocol, if (rescan) "thorough" else scan,
-                attemptSni, transport, fragment,
-                useFixedPeer = !rescan,
-                quickReconnect = if (rescan) false else null,
+                protocol, attempt.scan, attempt.sni, attempt.transport,
+                fragment || attempt.forceFragment,
+                useFixedPeer = !attempt.freshPeer,
+                quickReconnect = if (attempt.freshPeer) false else null,
+                noizeOverride = attempt.noize,
+                peerOverride = attempt.peer,
             )
-            val scanBase = when (scan) {
-                "balanced" -> 90_000L
-                "thorough" -> 180_000L
-                "stealth" -> 240_000L
-                "ironclad" -> 300_000L
-                else -> AETHER_FALLBACK_TIMEOUT_MS
+            // Aether's own validated line (incl. an IR WARP exit) is
+            // proof the tunnel carries data.
+            val validated = {
+                scanLines(logBaseline).any {
+                    it.source == LogSource.AETHER &&
+                        ("tunnel validated" in it.text ||
+                            "warp=on" in it.text || "warp on" in it.text)
+                }
             }
-            val timeout = when {
-                protocol == "masque" && index > 0 -> 60_000L
-                protocols.size == 1 -> scanBase + 60_000L
-                protocol == "gool" || protocol == "gool-classic" ->
-                    maxOf(scanBase, AETHER_GOOL_TIMEOUT_MS)
-                else -> scanBase
+            val earlyAbort = {
+                val lines = scanLines(logBaseline)
+                    .filter { it.source == LogSource.AETHER }
+                ((protocol == "gool" || protocol == "gool-classic") &&
+                    lines.count { "registration retry" in it.text } >= 3) ||
+                    (protocol == "wg" &&
+                        lines.count { "tunnel considered dead" in it.text } >= 2)
             }
-            val goolRegistrationFailed = {
-                (protocol == "gool" || protocol == "gool-classic") &&
-                    scanLines(logBaseline).count {
-                        it.source == LogSource.AETHER &&
-                            "registration retry" in it.text
-                    } >= 3
-            }
-            if (awaitTraffic(XrayConfig.AETHER_SOCKS_PORT, timeout,
-                    earlyAbort = goolRegistrationFailed,
-                ) { aether?.isAlive == true }
-            ) {
-                LogBus.log(LogSource.SYSTEM,
-                    "Aether/${protocolName(protocol)} تأیید شد؛ چک پایداری سریع…")
-                delay(5_000)
-                val stableMs = if (aether?.isAlive == true) {
-                    SocksProbe.probe(XrayConfig.AETHER_SOCKS_PORT, timeoutMs = 8_000)
-                } else null
-                if (stableMs != null) {
+            val trafficOk = awaitTraffic(
+                XrayConfig.AETHER_SOCKS_PORT, attempt.timeoutMs,
+                earlyAbort = earlyAbort,
+            ) { aether?.isAlive == true }
+            if (trafficOk || (aether?.isAlive == true && validated())) {
+                if (!trafficOk) LogBus.log(LogSource.SYSTEM,
+                    "Aether/${protocolName(protocol)} در لاگ تأیید شد " +
+                        "(خروجی WARP، حتی با loc=IR قبول است)؛ " +
+                        "تست HTTPS رد شد ولی تونل را نمی‌کشم")
+                // Stability: retry the probe, but NEVER kill a
+                // validated, still-alive tunnel on probe failure.
+                var stableMs: Long? = null
+                repeat(3) {
+                    if (stableMs == null && aether?.isAlive == true) {
+                        stableMs = SocksProbe.probe(
+                            XrayConfig.AETHER_SOCKS_PORT, timeoutMs = 8_000)
+                        if (stableMs == null) delay(2_000)
+                    }
+                }
+                if (aether?.isAlive == true && (stableMs != null || validated())) {
                     LogBus.log(LogSource.SYSTEM,
-                        "Aether با پروتکل ${protocolName(protocol)} وصل و پایدار شد (${stableMs}ms)")
+                        "Aether با پروتکل ${protocolName(protocol)} وصل شد" +
+                            (stableMs?.let { " و پایدار است (${it}ms)" }
+                                ?: " (تأیید لاگ Aether)"))
                     saveBestEndpoint(protocol)
                     if (protocol == "masque") {
-                        val reordered = (listOf(attemptSni) +
-                            sniPool.filter { it != attemptSni })
-                            .joinToString(", ")
-                        prefs.edit().putString("aether_sni", reordered)
-                            .putString("aether_best_sni", attemptSni).apply()
+                        // Remember the winner WITHOUT overwriting the
+                        // user's own SNI pick in the UI.
+                        prefs.edit()
+                            .putString("aether_best_sni", attempt.sni).apply()
                         LogBus.log(LogSource.SYSTEM,
-                            "بهترین SNI انتخاب شد: $attemptSni")
+                            "بهترین SNI این شبکه: ${attempt.sni}")
                     }
                     lastProtocol = protocol
                     return true
                 }
                 LogBus.log(LogSource.SYSTEM,
-                    "تونل ${protocolName(protocol)} بعد از تأیید قطع/stale شد؛ تلاش بعدی با اسکن تازه")
+                    "تونل ${protocolName(protocol)} واقعاً قطع شد؛ تلاش بعدی")
+            } else {
+                LogBus.log(LogSource.SYSTEM,
+                    "پروتکل ${protocolName(protocol)} جواب نداد" +
+                        if (index < attempts.lastIndex) "؛ تلاش بعدی…" else "")
             }
-            LogBus.log(LogSource.SYSTEM,
-                "پروتکل ${protocolName(protocol)} جواب نداد" +
-                    if (index < protocols.lastIndex) "؛ تلاش با پروتکل بعدی…" else "")
             aether?.stop(); aether = null
             delay(1_000)
         }
@@ -819,7 +882,7 @@ class WolfVpnService : VpnService() {
         // are fingerprinted on Irancell, so WG/Classic use the heavy
         // "aggressive" profile (guide example for strict networks);
         // MASQUE/Gool keep "firewall" (recommended for Iran).
-        val noize = noizeOverride ?: if (protocol == "masque" || protocol == "gool") "firewall" else "balanced"
+        val noize = noizeOverride ?: if (protocol == "masque" || protocol == "gool") "firewall" else "aggressive"
         val command = mutableListOf(
             bin.absolutePath,
             protocolFlag, "--scan", scanFlag, "-4",
@@ -1060,7 +1123,7 @@ class WolfVpnService : VpnService() {
     private suspend fun scanEndpointOnce(protocol: String): Boolean {
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         val scan = if (protocol == "wg") "thorough" else "ironclad"
-        val sni = validSni(prefs.getString("aether_sni", "") ?: "")
+        val sni = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "").first()
         val transport = prefs.getString("aether_transport", "h3")
             ?.takeIf { it in listOf("h2", "h3", "none") } ?: "h3"
         val fragment = prefs.getBoolean("aether_fragment", true)
@@ -1103,7 +1166,7 @@ class WolfVpnService : VpnService() {
                     Stage("اسکن ironclad + نویز aggressive", "ironclad", "aggressive", null, 240_000),
                     Stage("اسکن stealth + نویز light", "stealth", "light", null, 240_000),
                 ) else listOf(
-                    Stage("اسکن ironclad", "ironclad", null, null, SCAN_TIMEOUT_MS),
+                    Stage("اسکن balanced", "balanced", null, null, SCAN_TIMEOUT_MS),
                 )
                 var found: String? = null
                 var failReason: String? = null
