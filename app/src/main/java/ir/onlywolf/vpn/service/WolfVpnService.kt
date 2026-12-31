@@ -1520,7 +1520,8 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     Stage("اسکن ironclad + نویز aggressive", "ironclad", "aggressive", null, 90_000),
                     Stage("اسکن stealth + نویز light", "stealth", "light", null, 60_000),
                 ) else listOf(
-                    Stage("اسکن balanced", "balanced", null, null, SCAN_TIMEOUT_MS),
+                    Stage("اسکن turbo سریع", "turbo", null, null, 30_000),
+                    Stage("اسکن balanced", "balanced", null, null, 60_000),
                 )
                 var found: String? = null
                 var failReason: String? = null
