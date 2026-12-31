@@ -611,10 +611,15 @@ fun SettingsScreen(
                 Text(strings.masqueTransport, color = palette.text, fontSize = 16.sp,
                     fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
+                // Two rows: four chips in one row squeezed H2's text
+                // vertical on narrow screens.
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChoiceChip(palette, if (fa) "خودکار" else "Auto", aetherTransport == "auto") { onTransportChange("auto") }
                     ChoiceChip(palette, "Nothing", aetherTransport == "none") { onTransportChange("none") }
                     ChoiceChip(palette, "HTTP/3 (H3)", aetherTransport == "h3") { onTransportChange("h3") }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChoiceChip(palette, "HTTP/2 (H2)", aetherTransport == "h2") { onTransportChange("h2") }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -923,6 +928,8 @@ fun ChoiceChip(
     ) {
         Text(
             label,
+            maxLines = 1,
+            softWrap = false,
             color = if (selected) Color.White else palette.subText,
             fontSize = 14.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
