@@ -463,19 +463,18 @@ fun SettingsScreen(
                 Text(strings.aetherSni, color = palette.text, fontSize = 16.sp,
                     fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
-                val sniValid = aetherSni.isBlank() || Regex(
-                    "^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$"
-                ).matches(aetherSni.trim())
+                val sniValid = true
                 OutlinedTextField(
                     value = aetherSni,
-                    onValueChange = { onSniChange(it.filter { c -> !c.isWhitespace() }) },
-                    placeholder = { Text("www.cloudflare.com") },
-                    singleLine = true,
-                    isError = !sniValid,
+                    onValueChange = { onSniChange(it) },
+                    placeholder = { Text("www.cloudflare.com, consumer-masque.cloudflareclient.com") },
+                    singleLine = false,
+                    minLines = 2,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
-                    if (sniValid) strings.sniHint else strings.sniInvalid,
+                    if (fa) "لیست دامنه‌های SNI (با کاما جدا کن؛ خالی = لیست داخلی). هنگام اتصال خودکار یکی‌یکی تست واقعی می‌شوند و بهترین انتخاب و اول لیست ذخیره می‌شود"
+                    else "SNI domain list (comma-separated; empty = built-in). On connect each is real-traffic tested and the best is selected and saved first",
                     color = if (sniValid) palette.subText else Red,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(top = 6.dp),

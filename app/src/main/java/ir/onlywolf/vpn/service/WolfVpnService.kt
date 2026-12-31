@@ -378,8 +378,15 @@ class WolfVpnService : VpnService() {
         // root/raw sockets and is impossible on Android; rotating
         // the real TLS SNI + fragmentation is the socket-level
         // equivalent). Triple = protocol, rescan, sniOverride.
-        val sniPool = listOf(sni, "consumer-masque.cloudflareclient.com",
-            "www.cloudflare.com", "cloudflareaccess.com").distinct()
+        val userSnis = (prefs.getString("aether_sni", "") ?: "")
+            .split(',', ';', '\n', ' ')
+            .map { validSni(it) }.filter { it.isNotBlank() }
+        val sniPool = (userSnis + listOf(
+            "consumer-masque.cloudflareclient.com",
+            "www.cloudflare.com", "cloudflareaccess.com",
+            "warp.cloudflare.com")).distinct().take(8)
+        LogBus.log(LogSource.SYSTEM,
+            "لیست SNI برای تست خودکار: ${sniPool.joinToString(", ")}")
         val protocols: List<Triple<String, Boolean, String>> =
             if (chosen == "auto") buildList {
                 sniPool.forEach { add(Triple("masque", false, it)) }
@@ -454,6 +461,15 @@ class WolfVpnService : VpnService() {
                     LogBus.log(LogSource.SYSTEM,
                         "Aether با پروتکل ${protocolName(protocol)} وصل و پایدار شد (${stableMs}ms)")
                     saveBestEndpoint(protocol)
+                    if (protocol == "masque") {
+                        val reordered = (listOf(attemptSni) +
+                            sniPool.filter { it != attemptSni })
+                            .joinToString(", ")
+                        prefs.edit().putString("aether_sni", reordered)
+                            .putString("aether_best_sni", attemptSni).apply()
+                        LogBus.log(LogSource.SYSTEM,
+                            "بهترین SNI انتخاب شد: $attemptSni")
+                    }
                     lastProtocol = protocol
                     return true
                 }
