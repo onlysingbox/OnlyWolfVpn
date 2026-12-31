@@ -12,6 +12,9 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.util.Base64
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -207,6 +210,16 @@ private fun WolfApp() {
     var showAddDialog by remember { mutableStateOf(false) }
 
     fun startVpn(profile: Profile?) {
+        // Ask once for battery-optimization exemption so Doze / Xiaomi
+        // battery saver cannot kill the tunnel when the screen is off.
+        runCatching {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (!pm.isIgnoringBatteryOptimizations(context.packageName)) {
+                context.startActivity(Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + context.packageName)))
+            }
+        }
         val intent = Intent(context, WolfVpnService::class.java).apply {
             action = WolfVpnService.ACTION_CONNECT
             putExtra(WolfVpnService.EXTRA_OUTBOUND_JSON, profile?.outboundJson ?: "")

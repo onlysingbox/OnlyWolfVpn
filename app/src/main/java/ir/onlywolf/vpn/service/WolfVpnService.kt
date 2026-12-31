@@ -12,6 +12,9 @@ import android.net.VpnService
 import android.os.Process
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
+import android.net.wifi.WifiManager
+import android.content.Context
 import ir.onlywolf.vpn.MainActivity
 import ir.onlywolf.vpn.R
 import android.graphics.drawable.Icon
@@ -80,13 +83,52 @@ class WolfVpnService : VpnService() {
     private var lastRx: Long = 0L
     private var lastTx: Long = 0L
     private var lastStatsMs: Long = 0L
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
     private var rxRate: Long = 0L
     private var txRate: Long = 0L
 
+    private fun acquireLocks() {
+        runCatching {
+            if (wakeLock?.isHeld != true) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OnlyWolfVpn::tunnel")
+                    .apply { setReferenceCounted(false); acquire() }
+            }
+            if (wifiLock?.isHeld != true) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                wifiLock = wm.createWifiLock(mode, "OnlyWolfVpn::wifi")
+                    .apply { setReferenceCounted(false); acquire() }
+            }
+            LogBus.log(LogSource.SYSTEM, "حالت بیدار فعال: صفحه خاموش/قفل هم تونل می‌ماند تا قطع دستی")
+        }
+    }
+    private fun releaseLocks() {
+        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }; wakeLock = null
+        runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }; wifiLock = null
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        // Sticky restart after system kill / Doze: if user had not
+        // disconnected, reconnect automatically.
+        if (intent == null) {
+            val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+            if (prefs.getBoolean("want_connected", false)) {
+                acquireLocks()
+                startForegroundCompat("در حال اتصال مجدد…")
+                connect(prefs.getString("last_outbound", "") ?: "")
+            } else stopSelf()
+            return START_STICKY
+        }
+        when (intent.action) {
             ACTION_CONNECT -> {
                 val outbound = intent.getStringExtra(EXTRA_OUTBOUND_JSON) ?: ""
+                getSharedPreferences("settings", MODE_PRIVATE).edit()
+                    .putBoolean("want_connected", true)
+                    .putString("last_outbound", outbound).apply()
+                acquireLocks()
                 startForegroundCompat("در حال اتصال…")
                 connect(outbound)
             }
@@ -115,6 +157,7 @@ class WolfVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        releaseLocks()
         teardownAll()
         scope.cancel()
         super.onDestroy()
@@ -1800,6 +1843,9 @@ class WolfVpnService : VpnService() {
     }
 
     private fun disconnect(userInitiated: Boolean) {
+        if (userInitiated) getSharedPreferences("settings", MODE_PRIVATE).edit()
+            .putBoolean("want_connected", false).apply()
+        releaseLocks()
         connectJob?.cancel()
         supervisorJob?.cancel()
         teardownAll()
