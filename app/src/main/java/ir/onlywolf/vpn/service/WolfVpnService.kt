@@ -420,14 +420,14 @@ class WolfVpnService : VpnService() {
                 quickReconnect = if (rescan) false else null,
             )
             val scanBase = when (scan) {
-                "balanced" -> 120_000L
+                "balanced" -> 90_000L
                 "thorough" -> 180_000L
                 "stealth" -> 240_000L
                 "ironclad" -> 300_000L
                 else -> AETHER_FALLBACK_TIMEOUT_MS
             }
             val timeout = when {
-                protocol == "masque" && index > 0 -> 90_000L
+                protocol == "masque" && index > 0 -> 60_000L
                 protocols.size == 1 -> scanBase + 60_000L
                 protocol == "gool" || protocol == "gool-classic" ->
                     maxOf(scanBase, AETHER_GOOL_TIMEOUT_MS)
@@ -445,8 +445,8 @@ class WolfVpnService : VpnService() {
                 ) { aether?.isAlive == true }
             ) {
                 LogBus.log(LogSource.SYSTEM,
-                    "Aether/${protocolName(protocol)} تأیید شد؛ چک پایداری ۱۲ ثانیه‌ای…")
-                delay(12_000)
+                    "Aether/${protocolName(protocol)} تأیید شد؛ چک پایداری سریع…")
+                delay(5_000)
                 val stableMs = if (aether?.isAlive == true) {
                     SocksProbe.probe(XrayConfig.AETHER_SOCKS_PORT, timeoutMs = 8_000)
                 } else null

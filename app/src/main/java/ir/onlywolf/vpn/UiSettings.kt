@@ -236,6 +236,65 @@ fun SettingsScreen(
         }
         }
 
+        // UAC-style Aether mode cards (presets); connect circle and
+        // side ovals on Home are unchanged.
+        if (section == "input") {
+        SettingsCard(palette) {
+            Column {
+                Text(if (fa) "مدل اتصال Aether (به سبک UAC)" else "Aether connection mode (UAC-style)",
+                    color = palette.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text(if (fa) "یک مدل را انتخاب کن؛ پروتکل، ترنسپورت، فرگمنت و اسکن خودکار تنظیم می‌شود"
+                     else "Pick a mode; protocol, transport, fragment and scan are set automatically",
+                    color = palette.subText, fontSize = 12.sp)
+                Spacer(Modifier.height(10.dp))
+                data class Mode(val icon: String, val faT: String, val enT: String,
+                    val faD: String, val enD: String, val proto: String,
+                    val transport: String, val fragment: Boolean, val scan: String)
+                val modes = listOf(
+                    Mode("⚡","سریع","Fast","MASQUE H3 + اسکن turbo؛ کمترین تأخیر","MASQUE H3 + turbo scan; lowest latency","masque","h3",false,"turbo"),
+                    Mode("🛡️","ضد فیلتر","Anti-DPI","MASQUE H2 + فرگمنت TLS + چرخش SNI","MASQUE H2 + TLS fragment + SNI rotation","masque","h2",true,"ironclad"),
+                    Mode("🔄","خودکار UAC","UAC Auto","MASQUE ← Gool ← WireGuard ← Classic","MASQUE → Gool → WireGuard → Classic","auto","h3",true,"balanced"),
+                    Mode("🐺","Gool","Gool","WireGuard روی MASQUE","WireGuard over MASQUE","gool","h3",true,"balanced"),
+                    Mode("🔐","WireGuard","WireGuard","وایرگارد مستقیم + اسکن کامل","Direct WireGuard + thorough scan","wg","none",true,"thorough"),
+                )
+                modes.forEach { m ->
+                    val selected = aetherProtocol == m.proto &&
+                        aetherTransport == m.transport && aetherScan == m.scan
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (selected) Cyan.copy(alpha = 0.18f)
+                                        else palette.card)
+                            .border(if (selected) 2.dp else 1.dp,
+                                if (selected) Cyan else palette.subText.copy(alpha = 0.3f),
+                                RoundedCornerShape(14.dp))
+                            .clickable {
+                                onProtocolChange(m.proto)
+                                onTransportChange(m.transport)
+                                onFragmentChange(m.fragment)
+                                onScanChange(m.scan)
+                            }
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(m.icon, fontSize = 22.sp)
+                        Spacer(Modifier.size(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(if (fa) m.faT else m.enT, color = palette.text,
+                                fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text(if (fa) m.faD else m.enD,
+                                color = palette.subText, fontSize = 12.sp)
+                        }
+                        if (selected) Text("✓", color = Cyan, fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+        }
+        }
+
         if (section == "input") {
         SettingsCard(palette) {
             Column {
