@@ -618,9 +618,9 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     addAll(masqueAttempts("h3", 4, 45_000))
                     val h2Seeds = listOf(
                         "162.159.198.2:443", "162.159.199.1:443",
-                        "162.159.197.1:443", "188.114.98.1:443",
-                        "162.159.198.1:443", "188.114.99.1:443",
-                        "162.159.199.2:443", "188.114.97.1:443")
+                        "162.159.197.1:443", "162.159.198.1:443",
+                        "162.159.199.1:8095", "162.159.198.1:8095",
+                        "162.159.197.1:4443", "162.159.198.2:8443")
                     sniPool.take(8).forEachIndexed { i, name ->
                         add(Attempt("masque", name, "h2", "balanced",
                             60_000, freshPeer = true,
