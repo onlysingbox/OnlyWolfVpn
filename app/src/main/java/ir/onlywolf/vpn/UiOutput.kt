@@ -284,7 +284,12 @@ fun OutputScreen(
                         color = palette.subText, fontSize = 13.sp,
                     )
                 }
-                profiles.forEach { profile ->
+                // Xray box scrolls internally (bounded height).
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                items(profiles, key = { it.id }) { profile ->
                     val selected = profile.id == selectedId
                     Row(
                         modifier = Modifier.fillMaxWidth()
@@ -315,6 +320,7 @@ fun OutputScreen(
                             Text(if (fa) "حذف" else "Delete", fontSize = 13.sp)
                         }
                     }
+                }
                 }
             }
         }
@@ -476,6 +482,11 @@ fun UploadConfigSection(palette: Palette, fa: Boolean, kind: String) {
                     fontSize = 16.sp, fontWeight = FontWeight.Bold)
             }
             if (expanded) {
+              LazyColumn(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 210.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+               item {
                 Text(
                     when {
                         fileName.isNotBlank() ->
@@ -549,6 +560,8 @@ fun UploadConfigSection(palette: Palette, fa: Boolean, kind: String) {
                 message?.let {
                     Text(it, color = Cyan, fontSize = 12.sp)
                 }
+               }
+              }
             }
         }
     }
