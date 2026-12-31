@@ -20,11 +20,20 @@ object XrayConfig {
     fun build(profileOutboundJson: String, firstHopOutboundJson: String? = null): String {
         val proxy = JSONObject(profileOutboundJson)
         proxy.put("tag", "proxy")
-        val stream = proxy.optJSONObject("streamSettings") ?: JSONObject()
-        val sockopt = stream.optJSONObject("sockopt") ?: JSONObject()
-        sockopt.put("dialerProxy", "aether")
-        stream.put("sockopt", sockopt)
-        proxy.put("streamSettings", stream)
+        // WireGuard outbound dials UDP itself and must NOT get
+        // dialerProxy: Xray then tries to carry its UDP peer socket
+        // through the SOCKS "aether" outbound and the handshake never
+        // completes. The service points the peer endpoint at a local
+        // UDP relay that forwards through the first hop instead.
+        if (proxy.optString("protocol") != "wireguard") {
+            val stream = proxy.optJSONObject("streamSettings") ?: JSONObject()
+            val sockopt = stream.optJSONObject("sockopt") ?: JSONObject()
+            sockopt.put("dialerProxy", "aether")
+            stream.put("sockopt", sockopt)
+            proxy.put("streamSettings", stream)
+        } else {
+            proxy.remove("streamSettings")
+        }
 
         val aether = if (firstHopOutboundJson != null) {
             JSONObject(firstHopOutboundJson).put("tag", "aether")

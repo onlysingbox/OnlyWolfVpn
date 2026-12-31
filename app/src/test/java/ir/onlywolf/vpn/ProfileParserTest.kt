@@ -152,6 +152,11 @@ class WireGuardOpenVpnTest {
             .withRelayEndpoint(outbound.toString(), 19000))
         assertEquals("127.0.0.1:19000", relayed.getJSONObject("settings")
             .getJSONArray("peers").getJSONObject(0).getString("endpoint"))
+        // MTU clamped for MASQUE hop; no dialerProxy on WG outbound
+        assertEquals(1280, outbound.getJSONObject("settings").getInt("mtu"))
+        val full = JSONObject(XrayConfig.build(relayed.toString()))
+        val proxy = full.getJSONArray("outbounds").getJSONObject(0)
+        assertTrue(!proxy.has("streamSettings"))
     }
 
     @Test
@@ -163,7 +168,9 @@ class WireGuardOpenVpnTest {
         assertEquals(null, ir.onlywolf.vpn.core.OpenVpnConfig.validate(tcp))
         val rewritten = ir.onlywolf.vpn.core.OpenVpnConfig
             .rewrite(tcp, 1819, "user1", "pass1")
-        assertTrue(rewritten.contains("socks-proxy 127.0.0.1 1819"))
+        // OpenVPN3 ignores socks-proxy; chaining must use http-proxy
+        assertTrue(rewritten.contains("http-proxy 127.0.0.1 1819"))
+        assertTrue(!rewritten.contains("socks-proxy"))
         assertTrue(rewritten.contains("<auth-user-pass>"))
         assertTrue(rewritten.contains("CERT"))
     }

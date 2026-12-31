@@ -35,10 +35,15 @@ class UdpSocksRelay(
         return try {
             val (ctrl, relayAddr) = udpAssociate(socksPort)
             control = ctrl
-            val up = DatagramSocket()
+            // Bind loopback explicitly: Aether's UDP association only
+            // serves the control connection's source IP (127.0.0.1);
+            // a wildcard socket can source from another interface.
+            val up = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+            up.receiveBufferSize = 1_048_576
             up.connect(relayAddr)
             upstream = up
             val loc = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+            loc.receiveBufferSize = 1_048_576
             local = loc
             running = true
             Thread({ pumpLocal(loc, up) }, "wg-relay-out").apply {
@@ -66,6 +71,9 @@ class UdpSocksRelay(
         local = null; upstream = null; control = null
     }
 
+    @Volatile private var sentCount = 0L
+    @Volatile private var recvCount = 0L
+
     private fun pumpLocal(loc: DatagramSocket, up: DatagramSocket) {
         val buf = ByteArray(65_535)
         val header = socksUdpHeader(targetHost, targetPort)
@@ -77,6 +85,12 @@ class UdpSocksRelay(
             clientAddr = InetSocketAddress(packet.address, packet.port)
             val wrapped = header + buf.copyOfRange(0, packet.length)
             runCatching { up.send(DatagramPacket(wrapped, wrapped.size)) }
+                .onSuccess {
+                    sentCount++
+                    if (sentCount == 1L) log("رله UDP: اولین بسته وایرگارد به هاپ اول رفت (${packet.length} بایت)")
+                    if (sentCount == 20L && recvCount == 0L)
+                        log("رله UDP: ۲۰ بسته رفت ولی هنوز پاسخی از سرور وایرگارد نیامده (هندشیک گیر کرده)")
+                }
         }
     }
 
@@ -90,6 +104,8 @@ class UdpSocksRelay(
             val offset = socksUdpHeaderLength(buf, packet.length) ?: continue
             val client = clientAddr ?: continue
             val payload = buf.copyOfRange(offset, packet.length)
+            recvCount++
+            if (recvCount == 1L) log("رله UDP: اولین پاسخ سرور وایرگارد رسید ✓ هندشیک در جریان است")
             runCatching {
                 loc.send(DatagramPacket(payload, payload.size, client))
             }

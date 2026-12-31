@@ -3,8 +3,11 @@ package ir.onlywolf.vpn.core
 /**
  * OpenVPN .ovpn validation + rewrite for first-hop chaining.
  *
- * Only TCP profiles can go through the first hop (Aether SOCKS5 or
- * the local proxy bridge): OpenVPN's socks-proxy support is TCP-only.
+ * Only TCP profiles can go through the first hop. The embedded
+ * OpenVPN3 engine does NOT support socks-proxy (silently ignored,
+ * dials direct and hangs on filtered networks) but does support
+ * http-proxy, so chaining uses a local HTTP CONNECT bridge that
+ * dials through the first-hop SOCKS5.
  * A UDP-only profile is rejected with a clear Persian error instead
  * of a fake connect.
  */
@@ -35,11 +38,11 @@ object OpenVpnConfig {
 
     /**
      * Rewrite for chaining: force TCP, drop any existing proxy lines,
-     * add socks-proxy to the first hop, inline credentials when given.
+     * add http-proxy to the local CONNECT bridge, inline credentials when given.
      */
     fun rewrite(
         text: String,
-        firstHopSocksPort: Int,
+        httpProxyPort: Int,
         user: String,
         pass: String,
     ): String {
@@ -62,7 +65,8 @@ object OpenVpnConfig {
             when (directive) {
                 "socks-proxy", "http-proxy", "http-proxy-option",
                 "block-outside-dns", "persist-tun", "persist-key",
-                "auth-user-pass" -> continue // replaced below
+                "auth-user-pass", "remote-random", "connect-retry",
+                "connect-retry-max", "resolv-retry" -> continue // replaced below
                 "proto" -> out.add("proto tcp-client")
                 "remote" -> {
                     // Strip a trailing udp proto token from remote lines.
@@ -75,7 +79,7 @@ object OpenVpnConfig {
                 else -> out.add(raw)
             }
         }
-        out.add("socks-proxy 127.0.0.1 $firstHopSocksPort")
+        out.add("http-proxy 127.0.0.1 $httpProxyPort")
         out.add("proto tcp-client")
         if (user.isNotBlank()) {
             out.add("<auth-user-pass>")

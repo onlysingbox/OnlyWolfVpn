@@ -47,7 +47,9 @@ object WireGuardConfig {
             .put("secretKey", privateKey)
             .put("address", JSONArray(addresses))
             .put("noKernelTun", true)
-        iface["mtu"]?.toIntOrNull()?.let { settings.put("mtu", it) }
+        // Clamp MTU: full-size WG datagrams fragment/drop inside the
+        // MASQUE first hop and the handshake/data plane stalls.
+        settings.put("mtu", minOf(iface["mtu"]?.toIntOrNull() ?: 1280, 1280))
         val peerArray = JSONArray()
         for (p in peers) {
             val publicKey = p["publickey"]
@@ -57,10 +59,9 @@ object WireGuardConfig {
             val peerJson = JSONObject()
                 .put("publicKey", publicKey)
                 .put("endpoint", endpoint)
-                .put("allowedIPs", JSONArray(
-                    (p["allowedips"] ?: "0.0.0.0/0, ::/0")
-                        .split(',').map { it.trim() }.filter { it.isNotEmpty() }
-                ))
+                .put("allowedIPs", JSONArray(listOf("0.0.0.0/0", "::/0")))
+                // Full-tunnel output: a split AllowedIPs from the file
+                // would leave the probe/apps outside the WG peer.
             p["presharedkey"]?.let { peerJson.put("preSharedKey", it) }
             peerJson.put("keepAlive",
                 p["persistentkeepalive"]?.toIntOrNull() ?: 25)

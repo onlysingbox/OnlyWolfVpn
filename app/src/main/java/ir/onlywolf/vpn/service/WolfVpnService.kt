@@ -29,6 +29,7 @@ import ir.onlywolf.vpn.core.LogBus
 import ir.onlywolf.vpn.core.LogSource
 import ir.onlywolf.vpn.core.SniCatalog
 import ir.onlywolf.vpn.core.SocksProbe
+import ir.onlywolf.vpn.core.HttpConnectBridge
 import ir.onlywolf.vpn.core.OpenVpnConfig
 import ir.onlywolf.vpn.core.UdpSocksRelay
 import ir.onlywolf.vpn.core.WireGuardConfig
@@ -185,7 +186,9 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
     private var proxyBridge: ProxyBridge? = null
     private var wgRelay: UdpSocksRelay? = null
     private var openVpnThread: com.tim.openvpn.OpenVPNThreadv3? = null
+    private var ovpnBridge: HttpConnectBridge? = null
     @Volatile private var openVpnConnected = false
+    @Volatile private var openVpnFailed = false
     @Volatile private var fatalConfigError: String? = null
     // OpenVPN tun_builder data collected via IOpenVPNService callbacks.
     private var ovpnMtu = 1400
@@ -1705,23 +1708,35 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         firstHopSocksPort: Int,
     ): Boolean {
         val text = prefs.getString("ovpn_config", "") ?: return false
+        // OpenVPN3 ignores socks-proxy; chain via local HTTP CONNECT
+        // bridge -> first-hop SOCKS5 instead (see HttpConnectBridge).
+        ovpnBridge?.stop()
+        val bridge = HttpConnectBridge(firstHopSocksPort) {
+            LogBus.log(LogSource.OPENVPN, it)
+        }
+        if (!bridge.start()) return false
+        ovpnBridge = bridge
         val config = OpenVpnConfig.rewrite(
-            text, firstHopSocksPort,
+            text, bridge.port,
             prefs.getString("ovpn_user", "") ?: "",
             prefs.getString("ovpn_pass", "") ?: "",
         ) + "\nping 10\nping-restart 60\n"
         ovpnDns.clear(); ovpnRoutes.clear()
         ovpnLocalIp = null; ovpnLocalIpv6 = null; ovpnMtu = 1400
         openVpnConnected = false
+        openVpnFailed = false
         val thread = com.tim.openvpn.OpenVPNThreadv3(this, config)
         openVpnThread = thread
         Thread(thread, "openvpn3").apply { isDaemon = true; start() }
         LogBus.log(LogSource.OPENVPN,
-            "OpenVPN (TCP) از داخل هاپ اول SOCKS5 پورت $firstHopSocksPort وصل می‌شود…")
+            "OpenVPN (TCP) از داخل هاپ اول (HTTP CONNECT ← SOCKS5 پورت $firstHopSocksPort) وصل می‌شود…")
         val deadline = System.currentTimeMillis() + 120_000
         while (System.currentTimeMillis() < deadline) {
             if (openVpnConnected) return true
-            if (openVpnThread == null) return false
+            if (openVpnFailed || openVpnThread == null) {
+                LogBus.log(LogSource.OPENVPN, "موتور OpenVPN قبل از اتصال متوقف شد")
+                return false
+            }
             delay(500)
         }
         LogBus.log(LogSource.OPENVPN, "OpenVPN در ۱۲۰ ثانیه وصل نشد")
@@ -1745,7 +1760,10 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         runCatching { ovpnRoutes.add(dest to mask.toInt()) }
     }
     override fun setDomain(domain: String?) { /* search domain, unused */ }
-    override fun addHttpProxy(host: String?, port: Int): Boolean = false
+    override fun addHttpProxy(host: String?, port: Int): Boolean {
+        LogBus.log(LogSource.OPENVPN, "OpenVPN پروکسی HTTP گزارش کرد: $host:$port")
+        return true
+    }
     override fun setLocalIP(ip: com.tim.openvpn.model.CIDRIP?) { ovpnLocalIp = ip }
     override fun setLocalIPv6(ip: String?) { ovpnLocalIpv6 = ip }
     override fun protectFd(fd: Int): Boolean = protect(fd)
@@ -1757,6 +1775,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         get() = getSystemService(android.net.ConnectivityManager::class.java)!!
     override fun openvpnStopped() {
         LogBus.log(LogSource.OPENVPN, "موتور OpenVPN متوقف شد")
+        if (!openVpnConnected) openVpnFailed = true
         openVpnConnected = false
     }
     override fun updateStateThread(state: com.tim.basevpn.state.ConnectionState) {
@@ -1764,6 +1783,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         val name = state.toString().uppercase()
         if (name.contains("CONNECTED")) openVpnConnected = true
         if (name.contains("DISCONNECTED") || name.contains("FAILED")) {
+            if (!openVpnConnected) openVpnFailed = true
             openVpnConnected = false
         }
     }
@@ -2071,6 +2091,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         wgRelay?.stop(); wgRelay = null
         runCatching { openVpnThread?.stopVPN() }
         openVpnThread = null
+        ovpnBridge?.stop(); ovpnBridge = null
         openVpnConnected = false
         tor?.stop(); tor = null
         runCatching { psiphon?.stop() }; psiphon = null
