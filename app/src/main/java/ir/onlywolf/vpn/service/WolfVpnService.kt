@@ -300,13 +300,22 @@ class WolfVpnService : VpnService() {
                 // often cannot reach plain guards), automatically retry
                 // obfs4 then meek through the same first hop.
                 val chosen = prefs.getString("tor_bridge", "none") ?: "none"
-                val attempts = (listOf(chosen) + listOf("obfs4", "meek", "none"))
-                    .distinct()
+                val torRegion = prefs.getString("tor_region", "") ?: ""
+                // Bridge fallback, then drop the exit-country pin:
+                // a chosen country with no reachable exit stalls the
+                // circuit even when guards connect.
+                val attempts = (listOf(
+                    chosen to torRegion, "obfs4" to torRegion,
+                    "snowflake" to torRegion, "meek" to "",
+                    "none" to "",
+                )).distinct()
                 var torOk = false
-                for ((i, bridge) in attempts.withIndex()) {
+                for ((i, attempt) in attempts.withIndex()) {
+                    val (bridge, region) = attempt
                     LogBus.log(LogSource.TOR,
-                        "تلاش تور ${i + 1}/${attempts.size}: پل=$bridge")
-                    startTor(proxy, bridge)
+                        "تلاش تور ${i + 1}/${attempts.size}: پل=$bridge کشور=" +
+                            if (region.isBlank()) "خودکار" else region)
+                    startTor(proxy, bridge, region)
                     torOk = awaitTraffic(finalSocksPort, TOR_ATTEMPT_MS,
                         probeTimeoutMs = 15_000) {
                         tor?.isAlive == true &&
@@ -314,7 +323,7 @@ class WolfVpnService : VpnService() {
                     }
                     if (torOk) break
                     LogBus.log(LogSource.TOR,
-                        "تلاش تور با پل=$bridge جواب نداد؛ تلاش بعدی…")
+                        "تلاش تور با پل=$bridge جواب نداد؛ گارد/پل بعدی خودکار…")
                     tor?.stop(); tor = null
                     delay(2_000)
                 }
@@ -446,7 +455,31 @@ class WolfVpnService : VpnService() {
 
     // ---- Psiphon engine (instead of Xray) ----
 
+    /** Psiphon with automatic server/region fallback: if the chosen
+     *  country (or fastest) fails at the hop, retry other regions
+     *  instead of giving up on the first server set. */
     private suspend fun startPsiphon(upstreamUrl: String?): Boolean {
+        val chosen = getSharedPreferences("settings", MODE_PRIVATE)
+            .getString("psiphon_region", "") ?: ""
+        val regions = (listOf(chosen, "", "US", "DE", "NL", "GB", "CA"))
+            .distinct()
+        for ((i, region) in regions.withIndex()) {
+            LogBus.log(LogSource.PSIPHON,
+                "تلاش سایفون ${i + 1}/${regions.size}: کشور=" +
+                    if (region.isBlank()) "سریع‌ترین" else region)
+            if (startPsiphonAttempt(upstreamUrl, region,
+                    if (i == 0) 150_000L else 90_000L)) return true
+            LogBus.log(LogSource.PSIPHON,
+                "این دسته سرور سایفون جواب نداد؛ سرور/کشور بعدی خودکار…")
+            runCatching { psiphon?.stop() }; psiphon = null
+            delay(2_000)
+        }
+        return false
+    }
+
+    private suspend fun startPsiphonAttempt(
+        upstreamUrl: String?, region: String, timeoutMs: Long,
+    ): Boolean {
         psiphonConnected = false
         psiphonSocksPort = 0
         val entries = runCatching {
@@ -472,11 +505,9 @@ class WolfVpnService : VpnService() {
                 "https://s3.amazonaws.com//psiphon/web/mjr4-p23r-puwl/server_list_compressed")
             .put("LocalSocksProxyPort", PSIPHON_SOCKS_PORT)
             .put("DisableLocalHTTPProxy", true)
-            .put("EstablishTunnelTimeoutSeconds", 300)
+            .put("EstablishTunnelTimeoutSeconds", 120)
             .put("ConnectionWorkerPoolSize", 12)
             .put("EmitDiagnosticNotices", true)
-        val region = getSharedPreferences("settings", MODE_PRIVATE)
-            .getString("psiphon_region", "") ?: ""
         if (region.isNotBlank()) {
             config.put("EgressRegion", region)
             LogBus.log(LogSource.PSIPHON, "کشور خروجی سایفون: $region")
@@ -524,7 +555,7 @@ class WolfVpnService : VpnService() {
             val tunnel = ca.psiphon.PsiphonTunnel.newPsiphonTunnel(host)
             psiphon = tunnel
             tunnel.startTunneling(entries)
-            val deadline = System.currentTimeMillis() + PSIPHON_TIMEOUT_MS
+            val deadline = System.currentTimeMillis() + timeoutMs
             while (System.currentTimeMillis() < deadline) {
                 if (psiphonConnected && psiphonSocksPort > 0) {
                     val ms = SocksProbe.probe(psiphonSocksPort, timeoutMs = 10_000)
@@ -546,7 +577,10 @@ class WolfVpnService : VpnService() {
 
     // ---- Tor engine (instead of Xray) ----
 
-    private fun startTor(proxy: ProxySettings?, bridgeOverride: String? = null) {
+    private fun startTor(
+        proxy: ProxySettings?, bridgeOverride: String? = null,
+        regionOverride: String? = null,
+    ) {
         val dir = File(filesDir, "tor").apply { mkdirs() }
         val torrc = File(dir, "torrc")
         val upstream = if (proxy == null) {
@@ -556,8 +590,9 @@ class WolfVpnService : VpnService() {
             // or SOCKS4-auth proxies, the bridge can.
             "Socks5Proxy 127.0.0.1:${FirstHopProxy.BRIDGE_PORT}\n"
         }
-        val torRegion = getSharedPreferences("settings", MODE_PRIVATE)
-            .getString("tor_region", "") ?: ""
+        val torRegion = regionOverride
+            ?: getSharedPreferences("settings", MODE_PRIVATE)
+                .getString("tor_region", "") ?: ""
         val exitNodes = if (torRegion.isNotBlank()) {
             LogBus.log(LogSource.TOR, "کشور خروجی تور: $torRegion")
             "ExitNodes {$torRegion}\nStrictNodes 0\n"
@@ -945,12 +980,31 @@ class WolfVpnService : VpnService() {
      */
     private fun findBestEndpoint(requested: String) {
         if (scanJob?.isActive == true) return
-        // Endpoint fields are per family: Gool scans its MASQUE hop,
-        // Gool Classic its WireGuard outer hop.
-        val protocol = when (requested) {
-            "wg", "gool-classic" -> "wg"
-            else -> "masque"
+        // "auto": one tap tries MASQUE first (proven on Omid's
+        // networks), then WireGuard, and applies whichever works.
+        val protocols = when (requested) {
+            "auto" -> listOf("masque", "wg")
+            "wg", "gool-classic" -> listOf("wg")
+            else -> listOf("masque")
         }
+        scanJob = scope.launch {
+            try {
+                for ((i, protocol) in protocols.withIndex()) {
+                    if (protocols.size > 1) LogBus.log(LogSource.SYSTEM,
+                        "اندپوینت خودکار: تلاش ${i + 1}/${protocols.size} " +
+                            protocolName(protocol))
+                    if (scanEndpointOnce(protocol)) break
+                }
+            } finally {
+                scanProcess?.stop(); scanProcess = null
+                if (!_state.value.isUp && !_state.value.isBusy) {
+                    stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
+                }
+            }
+        }
+    }
+
+    private suspend fun scanEndpointOnce(protocol: String): Boolean {
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         val scan = if (protocol == "wg") "thorough" else "ironclad"
         val sni = validSni(prefs.getString("aether_sni", "") ?: "")
@@ -962,7 +1016,7 @@ class WolfVpnService : VpnService() {
             message = "در حال اسکن ${protocolName(protocol)} برای بهترین اندپوینت… ($scan، ممکن است چند دقیقه طول بکشد)",
         )
         LogBus.log(LogSource.SYSTEM, "Find Best Endpoint: شروع اسکن ${protocolName(protocol)}")
-        scanJob = scope.launch {
+        run {
             val startedAt = System.currentTimeMillis()
             val logBaseline = LogBus.lines.value
             try {
@@ -1080,6 +1134,7 @@ class WolfVpnService : VpnService() {
                         message = "بهترین اندپوینت ${protocolName(protocol)} پیدا و در فیلد ذخیره شد: $found",
                     )
                     LogBus.log(LogSource.SYSTEM, "Find Best Endpoint: $found ذخیره شد")
+                    return true
                 } else {
                     val reason = failReason ?: "اندپوینت سالمی پیدا نشد"
                     _endpointScan.value = EndpointScanState(
@@ -1087,6 +1142,7 @@ class WolfVpnService : VpnService() {
                         message = "پیدا نشد: $reason",
                     )
                     LogBus.log(LogSource.SYSTEM, "Find Best Endpoint ناموفق: $reason")
+                    return false
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1095,11 +1151,9 @@ class WolfVpnService : VpnService() {
                     running = false, protocol = protocol,
                     message = "خطا: ${e.message ?: e.javaClass.simpleName}",
                 )
+                return false
             } finally {
                 scanProcess?.stop(); scanProcess = null
-                if (!_state.value.isUp && !_state.value.isBusy) {
-                    stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
-                }
             }
         }
     }

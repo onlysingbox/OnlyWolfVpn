@@ -513,6 +513,14 @@ fun SettingsScreen(
                 }
                 Spacer(Modifier.height(12.dp))
                 Button(
+                    onClick = { onFindBest("auto") },
+                    enabled = !endpointScan.running,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(strings.findBest)
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
                     onClick = { onFindBest("masque") },
                     enabled = !endpointScan.running,
                     modifier = Modifier.fillMaxWidth(),
@@ -520,7 +528,7 @@ fun SettingsScreen(
                     Text(strings.findBestMasque)
                 }
                 Spacer(Modifier.height(8.dp))
-                Button(
+                OutlinedButton(
                     onClick = { onFindBest("wg") },
                     enabled = !endpointScan.running,
                     modifier = Modifier.fillMaxWidth(),
