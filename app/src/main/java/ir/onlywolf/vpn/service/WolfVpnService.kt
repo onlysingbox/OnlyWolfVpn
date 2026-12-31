@@ -179,7 +179,19 @@ class WolfVpnService : VpnService() {
         if (connectJob?.isActive == true || _state.value.isUp) return
         connectJob = scope.launch {
             try {
-                if (!runStages(outboundJson, tunHeld = false)) return@launch
+                // Omid: stay connected until HE disconnects manually.
+                // Initial connect retries indefinitely (15s backoff);
+                // manual disconnect cancels this job.
+                var attempt = 0
+                while (!runStages(outboundJson, tunHeld = false, retrying = true)) {
+                    attempt++
+                    stopEngines()
+                    setState(ConnectionState.Recovering(
+                        "اتصال هنوز برقرار نشده؛ تلاش خودکار $attempt…"))
+                    LogBus.log(LogSource.SYSTEM,
+                        "اتصال اولیه ناموفق (تلاش $attempt)؛ ۱۵ ثانیه بعد دوباره خودکار… تا وقتی خودت قطع کنی ادامه دارد")
+                    delay(15_000)
+                }
                 connectedAtMs = System.currentTimeMillis()
                 _connectedAtMs.value = connectedAtMs
                 baseRx = uidRx(); baseTx = uidTx()
@@ -205,7 +217,7 @@ class WolfVpnService : VpnService() {
      * With [tunHeld] the TUN/hev stay up (auto-recovery, no leak) and
      * only the cores restart. Returns false after calling fail().
      */
-    private suspend fun runStages(outboundJson: String, tunHeld: Boolean): Boolean {
+    private suspend fun runStages(outboundJson: String, tunHeld: Boolean, retrying: Boolean = false): Boolean {
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         if (!prefs.getBoolean("aether_auto_default_v1", false)) {
             prefs.edit().putString("aether_protocol", "auto")
@@ -216,7 +228,7 @@ class WolfVpnService : VpnService() {
         val inputMode = prefs.getString("input_mode", null)
         val proxy = readProxySettings(prefs)
         if ((inputMode == "http" || inputMode == "socks") && proxy == null) {
-            if (!tunHeld) fail("Proxy",
+            if (!tunHeld && !retrying) fail("Proxy",
                 "ورودی ${inputMode.uppercase()} انتخاب شده ولی مقادیرش در تب ورودی کامل نیست")
             return false
         }
@@ -245,7 +257,7 @@ class WolfVpnService : VpnService() {
                 if (attempt < 2) delay(2_000)
             }
             if (!proxyOk) {
-                if (!tunHeld) fail("Proxy",
+                if (!tunHeld && !retrying) fail("Proxy",
                     "پروکسی اول وصل نشد: ${probeError?.lineSequence()?.firstOrNull() ?: ""}")
                 return false
             }
@@ -254,7 +266,7 @@ class WolfVpnService : VpnService() {
             proxyBridge?.stop()
             val bridge = ProxyBridge(proxy) { LogBus.log(LogSource.PROXY, it) }
             if (!bridge.start()) {
-                if (!tunHeld) fail("Proxy", "پل محلی پروکسی ساخته نشد")
+                if (!tunHeld && !retrying) fail("Proxy", "پل محلی پروکسی ساخته نشد")
                 return false
             }
             proxyBridge = bridge
@@ -263,7 +275,7 @@ class WolfVpnService : VpnService() {
         } else {
             setState(ConnectionState.StartingAether)
             if (!startAetherStage(prefs)) {
-                if (!tunHeld) fail("Aether", "Aether با هیچ پروتکلی وصل نشد یا تست ترافیک موفق نبود")
+                if (!tunHeld && !retrying) fail("Aether", "Aether با هیچ پروتکلی وصل نشد یا تست ترافیک موفق نبود")
                 return false
             }
             upstreamUrl = "socks5://127.0.0.1:${XrayConfig.AETHER_SOCKS_PORT}"
@@ -273,7 +285,7 @@ class WolfVpnService : VpnService() {
         when (engine) {
             "xray" -> {
                 if (outboundJson.isBlank()) {
-                    if (!tunHeld) fail("پروفایل", "کانفیگی انتخاب نشده")
+                    if (!tunHeld && !retrying) fail("پروفایل", "کانفیگی انتخاب نشده")
                     return false
                 }
                 setState(ConnectionState.StartingXray)
@@ -283,14 +295,14 @@ class WolfVpnService : VpnService() {
                         xray?.isAlive == true &&
                             (proxy != null || aether?.isAlive == true)
                     }) {
-                    if (!tunHeld) fail("Xray", "Xray از داخل هاپ اول به سرور وصل نشد")
+                    if (!tunHeld && !retrying) fail("Xray", "Xray از داخل هاپ اول به سرور وصل نشد")
                     return false
                 }
             }
             "psiphon" -> {
                 setState(ConnectionState.StartingPsiphon)
                 if (!startPsiphon(upstreamUrl)) {
-                    if (!tunHeld) fail("Psiphon", "سایفون از داخل هاپ اول وصل نشد")
+                    if (!tunHeld && !retrying) fail("Psiphon", "سایفون از داخل هاپ اول وصل نشد")
                     return false
                 }
                 finalSocksPort = psiphonSocksPort
@@ -330,7 +342,7 @@ class WolfVpnService : VpnService() {
                     delay(2_000)
                 }
                 if (!torOk) {
-                    if (!tunHeld) fail("Tor", "تور از داخل هاپ اول وصل نشد")
+                    if (!tunHeld && !retrying) fail("Tor", "تور از داخل هاپ اول وصل نشد")
                     return false
                 }
             }
@@ -341,7 +353,7 @@ class WolfVpnService : VpnService() {
                 if (!awaitTraffic(finalSocksPort, XRAY_TIMEOUT_MS) {
                         xray?.isAlive == true
                     }) {
-                    if (!tunHeld) fail("Proxy", "ترافیک از پروکسی اول رد نشد")
+                    if (!tunHeld && !retrying) fail("Proxy", "ترافیک از پروکسی اول رد نشد")
                     return false
                 }
             }
@@ -1690,31 +1702,24 @@ class WolfVpnService : VpnService() {
                     } else {
                         recoverTunnel(reason)
                     }
-                    if (engine == "psiphon") {
-                        // Never full-disconnect/kill-switch on a
-                        // Psiphon drop: TUN stays held (no leak) and
-                        // recovery cycles psiphon-only -> full ->
-                        // psiphon-only with backoff until it is back
-                        // or the user disconnects (cancels this job).
-                        var cycle = 0
-                        while (!recovered && isActive &&
-                            _state.value.isUp) {
-                            cycle++
-                            LogBus.log(LogSource.PSIPHON,
-                                "بازیابی سایفون هنوز موفق نشده (چرخه $cycle)؛ TUN نگه داشته شد، ۱۵ ثانیه بعد دوباره همان آلمان…")
-                            delay(15_000)
-                            recovered = if (cycle % 3 == 0)
-                                recoverTunnel(reason)
-                            else recoverPsiphonOnly(reason)
-                        }
-                        if (!recovered) break
-                        recoveries = 0; psiphonDownChecks = 0
-                    } else if (recoveries > 3 || !recovered) {
-                        enterKillSwitch(
-                            "$reason؛ بازیابی خودکار بعد از $recoveries تلاش موفق نشد",
-                        )
-                        break
+                    // Omid: connected until HE disconnects manually.
+                    // NEVER kill-switch/give up: TUN stays held (no
+                    // leak) and recovery cycles indefinitely with
+                    // backoff (Psiphon: same Germany, psiphon-only
+                    // mostly, full Aether+Psiphon every 3rd cycle).
+                    // Manual disconnect cancels this supervisor job.
+                    var cycle = 0
+                    while (!recovered && isActive && _state.value.isUp) {
+                        cycle++
+                        LogBus.log(LogSource.SYSTEM,
+                            "بازیابی هنوز موفق نشده (چرخه $cycle)؛ TUN نگه داشته شد، ۱۵ ثانیه بعد دوباره خودکار… تا قطع دستی ادامه دارد")
+                        delay(15_000)
+                        recovered = if (engine == "psiphon" && cycle % 3 != 0)
+                            recoverPsiphonOnly(reason)
+                        else recoverTunnel(reason)
                     }
+                    if (!recovered) break
+                    recoveries = 0; psiphonDownChecks = 0
                     LogBus.log(LogSource.SYSTEM, "بازیابی خودکار موفق شد؛ اتصال ادامه دارد")
                 }
             }
