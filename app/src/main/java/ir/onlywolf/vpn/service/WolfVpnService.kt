@@ -1752,7 +1752,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
     }
     override fun getCtResolver(): android.content.ContentResolver = contentResolver
     override fun getConnectivityManager(): android.net.ConnectivityManager =
-        getSystemService(android.net.ConnectivityManager::class.java)
+        getSystemService(android.net.ConnectivityManager::class.java)!!
     override fun openvpnStopped() {
         LogBus.log(LogSource.OPENVPN, "موتور OpenVPN متوقف شد")
         openVpnConnected = false
