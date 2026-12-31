@@ -452,24 +452,11 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     if (!tunHeld && !retrying) fail("Psiphon", "سایفون از داخل هاپ اول وصل نشد")
                     return false
                 }
-                // Psiphon SOCKS is TCP-only: hev UDP ASSOCIATE was
-                // rejected (0x03) and DNS died (build 139 log, DE
-                // connected but no internet). Bridge accepts UDP,
-                // converts DNS to TCP through Psiphon, drops other UDP.
-                tcpOnlyBridge?.stop()
-                val bridge = TcpOnlySocksBridge(PSIPHON_SOCKS_PORT, "Psiphon") {
-                    LogBus.log(LogSource.PSIPHON, it)
-                }
-                if (!bridge.start()) {
-                    if (!tunHeld && !retrying) fail("Psiphon", "پل TCP/DNS سایفون ساخته نشد")
-                    return false
-                }
-                tcpOnlyBridge = bridge
-                finalSocksPort = TcpOnlySocksBridge.PORT
+                finalSocksPort = psiphonSocksPort
             }
             "tor" -> {
                 setState(ConnectionState.StartingTor)
-                finalSocksPort = TOR_SOCKS_PORT // probe port; TUN uses bridge below
+                finalSocksPort = TOR_SOCKS_PORT
                 // Selected bridge first; if bootstrap stalls (WARP exit
                 // often cannot reach plain guards), automatically retry
                 // obfs4 then meek through the same first hop.
@@ -505,17 +492,6 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     if (!tunHeld && !retrying) fail("Tor", "تور از داخل هاپ اول وصل نشد")
                     return false
                 }
-                // Tor SOCKS is TCP-only too (same DNS death as Psiphon).
-                tcpOnlyBridge?.stop()
-                val torBridge = TcpOnlySocksBridge(TOR_SOCKS_PORT, "Tor") {
-                    LogBus.log(LogSource.TOR, it)
-                }
-                if (!torBridge.start()) {
-                    if (!tunHeld && !retrying) fail("Tor", "پل TCP/DNS تور ساخته نشد")
-                    return false
-                }
-                tcpOnlyBridge = torBridge
-                finalSocksPort = TcpOnlySocksBridge.PORT
             }
             "proxy" -> {
                 setState(ConnectionState.StartingProxy)
@@ -691,10 +667,8 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // Interleave H2 early: on Irancell/WiFi where
                     // UDP/QUIC is filtered, waiting through 5 H3
                     // attempts first looked like "never connects".
-                    val h3a = masqueAttempts("h3", 5, 45_000)
-                    val h2a = masqueAttempts("h2", 2, 45_000)
-                    add(h3a[0]); add(h3a[1]); add(h2a[0])
-                    add(h3a[2]); add(h3a[3]); add(h2a[1]); add(h3a[4])
+                    addAll(masqueAttempts("h3", 5, 45_000))
+                    addAll(masqueAttempts("h2", 2, 45_000))
                     add(Attempt("gool", sni, "h3", "balanced", 90_000, nat64 = "off"))
                     add(Attempt("wg", sni, "none", "balanced", 60_000,
                         freshPeer = true, noize = "aggressive"))
@@ -702,13 +676,11 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 chosen == "auto" -> {
                     // MASQUE H3 first: the proven path on Omid's
                     // networks. Short attempts, narrow seeds.
-                    val h3b = masqueAttempts("h3", 4, 45_000)
+                    addAll(masqueAttempts("h3", 4, 45_000))
                     // H2 is TCP: the only path if UDP/QUIC is
                     // blocked on this network (Irancell/WiFi);
                     // interleave it early instead of after all H3.
-                    val h2b = masqueAttempts("h2", 2, 45_000)
-                    add(h3b[0]); add(h3b[1]); add(h2b[0])
-                    add(h3b[2]); add(h2b[1]); add(h3b[3])
+                    addAll(masqueAttempts("h2", 2, 45_000))
                     add(Attempt("gool", sni, "h3", "balanced", 90_000, nat64 = "off"))
                     add(Attempt("wg", sni, "none", "balanced", 60_000,
                         freshPeer = true, noize = "aggressive"))
@@ -802,12 +774,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 protocol, attempt.scan, attempt.sni, attempt.transport,
                 fragment || attempt.forceFragment,
                 useFixedPeer = !attempt.freshPeer,
-                // Cached gateway is per-network: on a new network
-                // (MCI -> Irancell/WiFi) quick-reconnect verified
-                // dead gateways and never connected. Fresh scan.
-                quickReconnect = if (attempt.freshPeer) false
-                    else prefs.getString("aether_last_network", "") ==
-                        currentNetworkKey,
+                quickReconnect = if (attempt.freshPeer) false else null,
                 noizeOverride = attempt.noize,
                 peerOverride = attempt.peer,
                 nat64Override = attempt.nat64,
@@ -824,10 +791,6 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             val earlyAbort = {
                 val lines = scanLines(logBaseline)
                     .filter { it.source == LogSource.AETHER }
-                // Cached gateway from another network: Aether
-                // verifies dead gateways 5s each (198.2:1701, :500…)
-                // and burns the whole attempt. Abort and rescan.
-                lines.count { "no longer answers" in it.text } >= 2 ||
                 ((protocol == "gool" || protocol == "gool-classic") &&
                     lines.count { "registration retry" in it.text } >= 3) ||
                     (protocol == "wg" &&
@@ -997,12 +960,6 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             LogBus.log(LogSource.PSIPHON, "کشور خروجی سایفون: سریع‌ترین (خودکار)")
         }
         if (!upstreamUrl.isNullOrBlank()) {
-            // Upstream SOCKS (Aether/proxy bridge) cannot carry
-            // Psiphon's UDP protocols (QUIC/meek-QUIC): workers
-            // burned on them and tunnels flapped. TCP protocols only.
-            config.put("LimitTunnelProtocols", org.json.JSONArray(listOf(
-                "SSH", "OSSH", "TLS-OSSH", "FRONTED-MEEK-HTTP",
-                "UNFRONTED-MEEK-HTTP", "FRONTED-MEEK")))
             config.put("UpstreamProxyUrl", upstreamUrl)
             LogBus.log(LogSource.PSIPHON, "سایفون از داخل هاپ اول وصل می‌شود: $upstreamUrl")
         }
