@@ -529,14 +529,36 @@ private fun WolfApp() {
             strings = strings,
             fa = fa,
             onDismiss = { showAddDialog = false },
-            onAdd = { link ->
-                runCatching { ProfileParser.parse(link) }.map { profile ->
-                    scope.launch {
-                        store.saveAll(profiles + profile)
-                        store.select(profile.id)
+            onAdd = { text ->
+                val bulk = ProfileParser.parseMany(text)
+                val existing = profiles.map { it.link }.toSet()
+                val fresh = bulk.profiles.filter { it.link !in existing }
+                val dup = bulk.duplicates + (bulk.profiles.size - fresh.size)
+                if (fresh.isEmpty()) {
+                    val msg = when {
+                        bulk.errors.isNotEmpty() -> bulk.errors.joinToString("\n")
+                        dup > 0 -> if (fa) "همه تکراری بودن ($dup)" else "All duplicates ($dup)"
+                        else -> if (fa) "کانفیگی اضافه نشد" else "Nothing added"
                     }
-                    showAddDialog = false
-                    Unit
+                    Result.failure(IllegalArgumentException(msg))
+                } else {
+                    scope.launch {
+                        store.saveAll(profiles + fresh)
+                        store.select(fresh.first().id)
+                    }
+                    val summary = if (fa) {
+                        "${fresh.size} کانفیگ اضافه شد" +
+                            (if (dup > 0) "، $dup تکراری رد شد" else "") +
+                            (if (bulk.errors.isNotEmpty())
+                                "، ${bulk.errors.size} خطا:\n" + bulk.errors.joinToString("\n") else "")
+                    } else {
+                        "Added ${fresh.size} config(s)" +
+                            (if (dup > 0) ", $dup duplicate(s) skipped" else "") +
+                            (if (bulk.errors.isNotEmpty())
+                                ", ${bulk.errors.size} error(s):\n" + bulk.errors.joinToString("\n") else "")
+                    }
+                    if (bulk.errors.isEmpty()) showAddDialog = false
+                    Result.success(summary)
                 }
             },
         )

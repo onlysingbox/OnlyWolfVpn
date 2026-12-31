@@ -60,6 +60,16 @@ class ProfileParserTest {
     }
 
     @Test
+    fun bulkAddMixedAndDuplicates() {
+        val v = "vless://11111111-2222-3333-4444-555555555555@example.com:443?security=tls#A"
+        val t = "trojan://secret@host.example:8443?type=ws#T1"
+        val bulk = ProfileParser.parseMany("$v\n$t $v\nvless://broken")
+        assertEquals(2, bulk.profiles.size)
+        assertEquals(1, bulk.duplicates)
+        assertEquals(1, bulk.errors.size)
+    }
+
+    @Test
     fun xrayConfigDialerProxy() {
         val p = ProfileParser.parse(
             "vless://11111111-2222-3333-4444-555555555555@example.com:443?security=tls#X"

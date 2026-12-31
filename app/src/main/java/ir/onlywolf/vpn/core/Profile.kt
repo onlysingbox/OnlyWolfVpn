@@ -35,6 +35,43 @@ data class Profile(
  */
 object ProfileParser {
 
+    data class BulkResult(
+        val profiles: List<Profile>,
+        val errors: List<String>,
+        val duplicates: Int,
+    )
+
+    private val linkRegex = Regex("""(?i)(?:vless|vmess|trojan|ss)://[^\s<>"']+""")
+
+    /** Parse many pasted configs at once (newline/space separated, mixed
+     *  protocols, or a base64 subscription blob). Dedupes by exact link. */
+    fun parseMany(textRaw: String): BulkResult {
+        var text = textRaw.trim()
+        if (!linkRegex.containsMatchIn(text)) {
+            // Maybe a base64 subscription blob containing the links.
+            runCatching { String(b64Decode(text)) }.getOrNull()
+                ?.takeIf { linkRegex.containsMatchIn(it) }
+                ?.let { text = it }
+        }
+        val links = linkRegex.findAll(text)
+            .map { it.value.trimEnd(',', ';', ')', ']', '}', '.') }
+            .toList()
+        if (links.isEmpty()) {
+            return BulkResult(emptyList(), listOf("کانفیگی پیدا نشد (vless/vmess/trojan/ss)"), 0)
+        }
+        val seen = mutableSetOf<String>()
+        val profiles = mutableListOf<Profile>()
+        val errors = mutableListOf<String>()
+        var duplicates = 0
+        for (link in links) {
+            if (!seen.add(link)) { duplicates++; continue }
+            runCatching { parse(link) }
+                .onSuccess { profiles.add(it) }
+                .onFailure { errors.add("${link.take(28)}…: ${it.message}") }
+        }
+        return BulkResult(profiles, errors, duplicates)
+    }
+
     fun parse(linkRaw: String): Profile {
         val link = linkRaw.trim()
         val outbound = when {

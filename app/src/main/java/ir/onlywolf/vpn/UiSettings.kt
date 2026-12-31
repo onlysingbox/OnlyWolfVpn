@@ -944,10 +944,11 @@ fun AddProfileDialog(
     strings: Strings,
     fa: Boolean,
     onDismiss: () -> Unit,
-    onAdd: (String) -> Result<Unit>,
+    onAdd: (String) -> Result<String>,
 ) {
     var input by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var info by remember { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.card,
@@ -962,8 +963,18 @@ fun AddProfileDialog(
                     label = { Text(strings.configLabel) },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 3,
-                    maxLines = 5,
+                    maxLines = 8,
                 )
+                Text(
+                    if (fa) "می‌تونی چند کانفیگ رو با هم بچسبونی؛ هر کدوم تو یه خط."
+                    else "You can paste several configs at once, one per line.",
+                    color = palette.subText, fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+                info?.let {
+                    Text(it, color = Cyan, fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 6.dp))
+                }
                 error?.let {
                     Text(it, color = Red, fontSize = 12.sp,
                         modifier = Modifier.padding(top = 6.dp))
@@ -975,11 +986,11 @@ fun AddProfileDialog(
                 onClick = {
                     val result = onAdd(input.trim())
                     if (result.isFailure) {
-                        error = if (fa) {
-                            "کانفیگ معتبر نیست: ${result.exceptionOrNull()?.message}"
-                        } else {
-                            "Invalid config: ${result.exceptionOrNull()?.message}"
-                        }
+                        info = null
+                        error = result.exceptionOrNull()?.message
+                    } else {
+                        error = null
+                        info = result.getOrNull()
                     }
                 },
                 enabled = input.isNotBlank(),
