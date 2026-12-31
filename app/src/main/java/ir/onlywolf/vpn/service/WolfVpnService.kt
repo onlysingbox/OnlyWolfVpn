@@ -1729,30 +1729,32 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
     }
 
     override fun setMtu(mtu: Int) { if (mtu > 0) ovpnMtu = mtu }
-    override fun addDNS(dns: String) { ovpnDns.add(dns) }
-    override fun addRoute(route: com.tim.openvpn.model.CIDRIP, include: Boolean) {
-        if (include) ovpnRoutes.add(route.ip to route.len)
+    override fun addDNS(dns: String?) { dns?.let { ovpnDns.add(it) } }
+    override fun addRoute(route: com.tim.openvpn.model.CIDRIP?, include: Boolean) {
+        if (include && route != null) ovpnRoutes.add(route.ip to route.len)
     }
-    override fun addRoute(dest: String, mask: String, gateway: String, iface: String) {
+    override fun addRoute(dest: String?, mask: String?, gateway: String?, iface: String?) {
+        if (dest == null || mask == null) return
         val len = mask.split('.').sumOf {
             Integer.bitCount(it.toIntOrNull() ?: 0)
         }
         ovpnRoutes.add(dest to len)
     }
-    override fun addRoutev6(dest: String, mask: String) {
+    override fun addRoutev6(dest: String?, mask: String?) {
+        if (dest == null || mask == null) return
         runCatching { ovpnRoutes.add(dest to mask.toInt()) }
     }
-    override fun setDomain(domain: String) { /* search domain, unused */ }
-    override fun addHttpProxy(host: String, port: Int): Boolean = false
-    override fun setLocalIP(ip: com.tim.openvpn.model.CIDRIP) { ovpnLocalIp = ip }
-    override fun setLocalIPv6(ip: String) { ovpnLocalIpv6 = ip }
+    override fun setDomain(domain: String?) { /* search domain, unused */ }
+    override fun addHttpProxy(host: String?, port: Int): Boolean = false
+    override fun setLocalIP(ip: com.tim.openvpn.model.CIDRIP?) { ovpnLocalIp = ip }
+    override fun setLocalIPv6(ip: String?) { ovpnLocalIpv6 = ip }
     override fun protectFd(fd: Int): Boolean = protect(fd)
-    override fun trigger_sso(url: String) {
+    override fun trigger_sso(url: String?) {
         LogBus.log(LogSource.OPENVPN, "OpenVPN SSO لازم دارد و پشتیبانی نمی‌شود: $url")
     }
-    override fun getCtResolver(): android.content.ContentResolver = contentResolver
-    override fun getConnectivityManager(): android.net.ConnectivityManager =
-        getSystemService(android.net.ConnectivityManager::class.java)!!
+    override val ctResolver: android.content.ContentResolver get() = contentResolver
+    override val connectivityManager: android.net.ConnectivityManager
+        get() = getSystemService(android.net.ConnectivityManager::class.java)!!
     override fun openvpnStopped() {
         LogBus.log(LogSource.OPENVPN, "موتور OpenVPN متوقف شد")
         openVpnConnected = false
