@@ -1849,7 +1849,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
      * apps enter the TUN, the rest use direct internet. Our own
      * package is never allowed in (loop prevention for cores).
      */
-    private fun applySplitTunnel(builder: Builder) {
+    private fun applySplitTunnel(builder: VpnService.Builder) {
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         val split = prefs.getBoolean("split_tunnel", false)
         val splitApps = prefs.getStringSet("split_apps", emptySet())
