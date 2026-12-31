@@ -1548,7 +1548,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 data class Stage(
                     val label: String, val scan: String,
                     val noize: String?, val peer: String?,
-                    val timeoutMs: Long,
+                    val timeoutMs: Long, val transport: String? = null,
                 )
                 val stages = if (protocol == "wg") listOf(
                     Stage("اسکن balanced + نویز balanced", "balanced", "balanced", null, 120_000),
@@ -1569,6 +1569,10 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     Stage("اسکن balanced (رنج‌های کلادفلر)", "balanced", null, null, SCAN_TIMEOUT_MS),
                 ) + MasqueEndpoints.masqueSeeds(12).map { seed ->
                     Stage("اندپوینت $seed", "balanced", null, seed, 45_000)
+                } + MasqueEndpoints.masqueSeeds(6).map { seed ->
+                    // TCP/H2 path if UDP is blocked on this network.
+                    Stage("H2 اندپوینت $seed", "balanced", null, seed,
+                        45_000, transport = "h2")
                 } else listOf(
                     Stage("اسکن balanced", "balanced", null, null, SCAN_TIMEOUT_MS),
                 )
@@ -1583,7 +1587,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                         "Find Best Endpoint مرحله ${stageIndex + 1}/${stages.size}: ${stage.label}",
                     )
                     scanProcess = startAether(
-                        protocol, stage.scan, sni, transport, fragment,
+                        protocol, stage.scan, sni, stage.transport ?: transport, fragment || stage.transport == "h2",
                         bindPort = SCAN_SOCKS_PORT,
                         useFixedPeer = false,
                         quickReconnect = false,
@@ -1644,8 +1648,10 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     } else {
                         "aether_peer_wg"
                     }
+                    currentNetworkKey = networkKey()
                     prefs.edit()
                         .putString(peerKey, found)
+                        .putString("aether_peer_network", currentNetworkKey)
                         .putString("aether_best_endpoint", found)
                         .putString("aether_best_protocol", protocol)
                         .apply()
