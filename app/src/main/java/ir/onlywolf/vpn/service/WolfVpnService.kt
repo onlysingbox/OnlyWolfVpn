@@ -1766,7 +1766,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         }
     }
 
-    override fun openTun(): ParcelFileDescriptor? {
+    override fun openTun(): ParcelFileDescriptor {
         return try {
             val builder = Builder()
                 .setSession("OnlyWolfVpn-OpenVPN")
@@ -1808,10 +1808,12 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 openVpnConnected = true
                 LogBus.log(LogSource.OPENVPN, "TUN OpenVPN ساخته شد (mtu=$ovpnMtu)")
             }
-            fd
+            fd ?: ParcelFileDescriptor.open(
+                java.io.File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
         } catch (e: Throwable) {
             LogBus.log(LogSource.OPENVPN, "ساخت TUN OpenVPN ناموفق: ${e.message}")
-            null
+            ParcelFileDescriptor.open(
+                java.io.File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
         }
     }
 
