@@ -135,6 +135,7 @@ class WolfVpnService : VpnService() {
     @Volatile private var psiphonConnected = false
     @Volatile private var psiphonSocksPort = 0
     private var firstHopProxy: ProxySettings? = null
+    @Volatile private var lastUpstreamUrl: String? = null
     private var proxyBridge: ProxyBridge? = null
 
     private fun readProxySettings(
@@ -348,6 +349,7 @@ class WolfVpnService : VpnService() {
                 finalSocksPort = XrayConfig.AETHER_SOCKS_PORT
             }
         }
+        lastUpstreamUrl = upstreamUrl
         _finalSocksPort = finalSocksPort
         LogBus.log(LogSource.SYSTEM,
             "موتور ${engine.uppercase()} آماده است (SOCKS محلی $finalSocksPort)؛ حالا TUN فعال می‌شود")
@@ -582,9 +584,14 @@ class WolfVpnService : VpnService() {
      *  country (or fastest) fails at the hop, retry other regions
      *  instead of giving up on the first server set. */
     private suspend fun startPsiphon(upstreamUrl: String?): Boolean {
-        val chosen = getSharedPreferences("settings", MODE_PRIVATE)
-            .getString("psiphon_region", "") ?: ""
-        val regions = (listOf(chosen, "", "US", "DE", "NL", "GB", "CA"))
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        val chosen = prefs.getString("psiphon_region", "") ?: ""
+        // Stability: a region that already carried traffic stays
+        // first on reconnect/recovery instead of rotating to a new
+        // server set every time (Telegram session flapping).
+        val lastGood = prefs.getString("psiphon_last_region", "") ?: ""
+        val regions = (listOf(
+            chosen.ifBlank { lastGood }, "", "US", "DE", "NL", "GB", "CA"))
             .distinct()
         for ((i, region) in regions.withIndex()) {
             LogBus.log(LogSource.PSIPHON,
@@ -629,7 +636,8 @@ class WolfVpnService : VpnService() {
             .put("LocalSocksProxyPort", PSIPHON_SOCKS_PORT)
             .put("DisableLocalHTTPProxy", true)
             .put("EstablishTunnelTimeoutSeconds", 120)
-            .put("ConnectionWorkerPoolSize", 12)
+            .put("ConnectionWorkerPoolSize", 24)
+            .put("TunnelPoolSize", 2)
             .put("EmitDiagnosticNotices", true)
         if (region.isNotBlank()) {
             config.put("EgressRegion", region)
@@ -668,6 +676,10 @@ class WolfVpnService : VpnService() {
             }
             override fun onConnectedServerRegion(region: String) {
                 LogBus.log(LogSource.PSIPHON, "کشور سرور سایفون: $region")
+                if (region.isNotBlank()) {
+                    getSharedPreferences("settings", MODE_PRIVATE).edit()
+                        .putString("psiphon_last_region", region).apply()
+                }
             }
             override fun onExiting() {
                 psiphonConnected = false
@@ -1410,9 +1422,10 @@ class WolfVpnService : VpnService() {
     }
 
     private fun startTunInternal(socksPort: Int): Boolean {
-        // Jumbo MTU can make establish() fail on old devices; use a
-        // conservative MTU before Android 10.
-        val mtu = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) 1500 else 8500
+        // 1400 for every engine: the old 8500 jumbo MTU fragmented
+        // badly through TCP tunnels (Psiphon/Tor) and made Telegram
+        // connect/drop repeatedly.
+        val mtu = 1400
         LogBus.log(LogSource.TUN, "starting TUN mtu=$mtu sdk=${Build.VERSION.SDK_INT}")
         val builder = Builder()
             .setSession("OnlyWolfVpn")
@@ -1473,6 +1486,9 @@ class WolfVpnService : VpnService() {
               cache-size: 10000
             misc:
               log-level: warn
+              connect-timeout: 15000
+              tcp-read-write-timeout: 600000
+              udp-read-write-timeout: 120000
             """.trimIndent()
         )
         val tp = TProxyService()
@@ -1489,6 +1505,7 @@ class WolfVpnService : VpnService() {
         supervisorJob = scope.launch {
             var probeFailures = 0
             var recoveries = 0
+            var psiphonDownChecks = 0
             while (isActive && _state.value.isUp &&
                 _state.value !is ConnectionState.KillSwitch
             ) {
@@ -1502,6 +1519,17 @@ class WolfVpnService : VpnService() {
                     else -> aether?.isAlive == true
                 }
                 var reason: String? = null
+                // Psiphon briefly reports not-connected while it
+                // re-establishes internally; give it grace checks
+                // instead of tearing the whole tunnel down.
+                if (engine == "psiphon" && firstHopAlive && !engineAlive) {
+                    psiphonDownChecks++
+                    LogBus.log(LogSource.PSIPHON,
+                        "سایفون موقتاً قطع گزارش شد ($psiphonDownChecks/3)؛ منتظر اتصال مجدد داخلی…")
+                    if (psiphonDownChecks < 3) continue
+                } else if (engineAlive) {
+                    psiphonDownChecks = 0
+                }
                 if (!firstHopAlive || !engineAlive) {
                     reason = "هسته ${if (!firstHopAlive) "Aether" else engine.uppercase()} قطع شد"
                 } else {
@@ -1515,8 +1543,9 @@ class WolfVpnService : VpnService() {
                             "پروب سلامت تونل ناموفق ($probeFailures/6)؛ " +
                                 "منتظر اتصال مجدد داخلی Aether…",
                         )
-                        if (probeFailures >= 6) {
-                            reason = "ترافیک تونل قطع شد (۶ پروب ناموفق)"
+                        val threshold = if (engine == "psiphon") 12 else 6
+                        if (probeFailures >= threshold) {
+                            reason = "ترافیک تونل قطع شد ($threshold پروب ناموفق)"
                         }
                     } else {
                         probeFailures = 0
@@ -1526,7 +1555,16 @@ class WolfVpnService : VpnService() {
                 if (reason != null) {
                     probeFailures = 0
                     recoveries++
-                    if (recoveries > 3 || !recoverTunnel(reason)) {
+                    // Psiphon flap: first restart only Psiphon,
+                    // keeping Aether, TUN and hev up on the same
+                    // SOCKS port so apps see a short pause, not a
+                    // full tunnel teardown.
+                    val recovered = if (engine == "psiphon" && recoveries == 1) {
+                        recoverPsiphonOnly(reason) || recoverTunnel(reason)
+                    } else {
+                        recoverTunnel(reason)
+                    }
+                    if (recoveries > 3 || !recovered) {
                         enterKillSwitch(
                             "$reason؛ بازیابی خودکار بعد از $recoveries تلاش موفق نشد",
                         )
@@ -1543,6 +1581,24 @@ class WolfVpnService : VpnService() {
      * the TUN/hev stay up: packets keep entering the TUN and are dropped
      * until the tunnel is back — never a direct-internet leak.
      */
+    /** Restart only Psiphon (same region first, same SOCKS port);
+     *  Aether first hop, TUN and hev stay up. */
+    private suspend fun recoverPsiphonOnly(reason: String): Boolean {
+        LogBus.log(LogSource.PSIPHON,
+            "بازیابی سایفون بدون قطع TUN: $reason — فقط سایفون دوباره وصل می‌شود…")
+        setState(ConnectionState.Recovering(reason))
+        runCatching { psiphon?.stop() }; psiphon = null
+        psiphonConnected = false
+        delay(1_500)
+        if (!startPsiphon(lastUpstreamUrl)) {
+            LogBus.log(LogSource.PSIPHON, "بازیابی فقط‌سایفون موفق نشد؛ بازیابی کامل…")
+            return false
+        }
+        setState(ConnectionState.Connected)
+        startNotificationUpdater()
+        return true
+    }
+
     private suspend fun recoverTunnel(reason: String): Boolean {
         LogBus.log(LogSource.SYSTEM,
             "بازیابی خودکار: $reason — TUN نگه داشته شد (بدون نشت مستقیم)، " +
