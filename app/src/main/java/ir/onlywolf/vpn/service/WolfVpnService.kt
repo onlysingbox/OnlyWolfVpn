@@ -1511,14 +1511,14 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     val timeoutMs: Long,
                 )
                 val stages = if (protocol == "wg") listOf(
-                    Stage("اسکن balanced + نویز balanced", "balanced", "balanced", null, 120_000),
-                    Stage("اسکن thorough + نویز balanced", "thorough", "balanced", null, 180_000),
-                    Stage("پورت 443 روی 162.159.192.1", "balanced", "balanced", "162.159.192.1:443", 45_000),
-                    Stage("پورت 53 روی 188.114.96.1", "balanced", "balanced", "188.114.96.1:53", 45_000),
-                    Stage("پورت 123 روی 188.114.97.1", "balanced", "balanced", "188.114.97.1:123", 45_000),
-                    Stage("پورت 2408 روی 162.159.195.1", "balanced", "aggressive", "162.159.195.1:2408", 45_000),
-                    Stage("اسکن ironclad + نویز aggressive", "ironclad", "aggressive", null, 240_000),
-                    Stage("اسکن stealth + نویز light", "stealth", "light", null, 240_000),
+                    Stage("اسکن balanced + نویز balanced", "balanced", "balanced", null, 60_000),
+                    Stage("اسکن thorough + نویز balanced", "thorough", "balanced", null, 90_000),
+                    Stage("پورت 443 روی 162.159.192.1", "balanced", "balanced", "162.159.192.1:443", 20_000),
+                    Stage("پورت 53 روی 188.114.96.1", "balanced", "balanced", "188.114.96.1:53", 20_000),
+                    Stage("پورت 123 روی 188.114.97.1", "balanced", "balanced", "188.114.97.1:123", 20_000),
+                    Stage("پورت 2408 روی 162.159.195.1", "balanced", "aggressive", "162.159.195.1:2408", 20_000),
+                    Stage("اسکن ironclad + نویز aggressive", "ironclad", "aggressive", null, 90_000),
+                    Stage("اسکن stealth + نویز light", "stealth", "light", null, 60_000),
                 ) else listOf(
                     Stage("اسکن balanced", "balanced", null, null, SCAN_TIMEOUT_MS),
                 )
@@ -1566,7 +1566,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                             protocol,
                         )
                         if (validated != null) { found = validated; break }
-                        val ms = SocksProbe.probe(SCAN_SOCKS_PORT, timeoutMs = 6_000)
+                        val ms = SocksProbe.probe(SCAN_SOCKS_PORT, timeoutMs = 3_000)
                         if (ms != null) {
                             found = parseEndpoint(protocol, stageBaseline) ?: stage.peer
                             if (found == null) {
