@@ -7,6 +7,8 @@ import java.io.InputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.security.SecureRandom
@@ -332,6 +334,74 @@ object FirstHopProxy {
                 } + ")")
     }
 
+
+    /**
+     * SOCKS5 UDP ASSOCIATE through the user's proxy (only SOCKS5 v5
+     * can carry UDP; HTTP/SOCKS4 cannot). Returns control socket and
+     * the upstream UDP relay address.
+     */
+    fun udpAssociate(proxy: ProxySettings): Pair<Socket, InetSocketAddress> {
+        require(proxy.type == "socks5" && proxy.socksVersion == "5") {
+            "فقط پروکسی SOCKS5 می‌تواند UDP رد کند"
+        }
+        val socket = openSocket(proxy)
+        try {
+            val out = socket.getOutputStream()
+            val inp = socket.getInputStream()
+            // Greeting + auth (same as socks5Handshake, then cmd=3).
+            val methods = if (proxy.user.isNotBlank()) byteArrayOf(0, 2) else byteArrayOf(0)
+            out.write(byteArrayOf(5, methods.size.toByte()) + methods); out.flush()
+            val greet = readFully(inp, 2)
+            if (greet[0].toInt() != 5) throw ProxyException("پاسخ SOCKS5 معتبر نیست")
+            when (greet[1].toInt() and 0xFF) {
+                0 -> Unit
+                2 -> {
+                    val u = proxy.user.toByteArray(Charsets.UTF_8)
+                    val pw = proxy.pass.toByteArray(Charsets.UTF_8)
+                    out.write(byteArrayOf(1, u.size.toByte()) + u +
+                        byteArrayOf(pw.size.toByte()) + pw); out.flush()
+                    if (readFully(inp, 2)[1].toInt() != 0)
+                        throw ProxyException("نام کاربری/رمز SOCKS5 قبول نشد")
+                }
+                else -> throw ProxyException("پروکسی SOCKS5 احراز هویت را قبول نکرد")
+            }
+            out.write(byteArrayOf(5, 3, 0, 1, 0, 0, 0, 0, 0, 0)); out.flush()
+            val head = readFully(inp, 4)
+            val rep = head[1].toInt() and 0xFF
+            val relay: InetSocketAddress = when (head[3].toInt() and 0xFF) {
+                1 -> {
+                    val b = readFully(inp, 6)
+                    val ip = b.copyOfRange(0, 4)
+                        .joinToString(".") { (it.toInt() and 0xFF).toString() }
+                    InetSocketAddress(
+                        if (ip == "0.0.0.0") proxy.host else ip,
+                        ((b[4].toInt() and 0xFF) shl 8) or (b[5].toInt() and 0xFF))
+                }
+                3 -> {
+                    val len = readFully(inp, 1)[0].toInt() and 0xFF
+                    val b = readFully(inp, len + 2)
+                    InetSocketAddress(
+                        String(b.copyOfRange(0, len), Charsets.US_ASCII),
+                        ((b[len].toInt() and 0xFF) shl 8) or (b[len + 1].toInt() and 0xFF))
+                }
+                4 -> {
+                    val b = readFully(inp, 18)
+                    InetSocketAddress(InetAddress.getByAddress(b.copyOfRange(0, 16)),
+                        ((b[16].toInt() and 0xFF) shl 8) or (b[17].toInt() and 0xFF))
+                }
+                else -> throw ProxyException("نوع آدرس ناشناخته در پاسخ SOCKS5")
+            }
+            if (rep != 0) throw ProxyException(
+                "پروکسی SOCKS5 دستور UDP ASSOCIATE را رد کرد (کد $rep)؛ " +
+                    "این پروکسی UDP رد نمی‌کند و وایرگارد/هیستریا۲ از آن کار نمی‌کند")
+            socket.soTimeout = 0
+            return socket to relay
+        } catch (e: Exception) {
+            runCatching { socket.close() }
+            throw e
+        }
+    }
+
     /**
      * Real-traffic probe: several targets, first success wins. Returns
      * null on success or the precise failure reasons (one per target).
@@ -453,7 +523,11 @@ class ProxyBridge(
             val portBytes = ByteArray(2); readAll(inp, portBytes)
             val port = ((portBytes[0].toInt() and 0xFF) shl 8) or
                 (portBytes[1].toInt() and 0xFF)
-            if (cmd != 1) { // TCP CONNECT only; engines dial TCP here.
+            if (cmd == 3) { // UDP ASSOCIATE (Hysteria2 / WireGuard relay)
+                handleUdpAssociate(client, inp, out)
+                return
+            }
+            if (cmd != 1) {
                 out.write(byteArrayOf(5, 7, 0, 1, 0, 0, 0, 0, 0, 0)); out.flush()
                 return
             }
@@ -494,6 +568,62 @@ class ProxyBridge(
         } finally {
             runCatching { upstream?.close() }
             runCatching { client.close() }
+        }
+    }
+
+
+    private fun handleUdpAssociate(client: Socket, inp: InputStream,
+                                   out: java.io.OutputStream) {
+        var upstreamControl: Socket? = null
+        var localUdp: DatagramSocket? = null
+        var upstreamUdp: DatagramSocket? = null
+        try {
+            val (ctrl, relayAddr) = FirstHopProxy.udpAssociate(proxy)
+            upstreamControl = ctrl
+            val up = DatagramSocket()
+            up.connect(relayAddr)
+            upstreamUdp = up
+            val loc = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+            localUdp = loc
+            out.write(byteArrayOf(5, 0, 0, 1, 127, 0, 0, 1,
+                (loc.localPort shr 8).toByte(), loc.localPort.toByte()))
+            out.flush()
+            log("پل پروکسی: UDP ASSOCIATE فعال شد ← ${proxy.describe()}")
+            val clientUdpAddr = arrayOfNulls<InetSocketAddress>(1)
+            val t1 = Thread {
+                val buf = ByteArray(65_535)
+                while (true) {
+                    val packet = DatagramPacket(buf, buf.size)
+                    try { loc.receive(packet) } catch (_: Exception) { break }
+                    clientUdpAddr[0] = InetSocketAddress(packet.address, packet.port)
+                    val data = buf.copyOfRange(0, packet.length)
+                    runCatching { up.send(DatagramPacket(data, data.size)) }
+                }
+            }.apply { isDaemon = true; start() }
+            val t2 = Thread {
+                val buf = ByteArray(65_535)
+                while (true) {
+                    val packet = DatagramPacket(buf, buf.size)
+                    try { up.receive(packet) } catch (_: Exception) { break }
+                    val dest = clientUdpAddr[0] ?: continue
+                    val data = buf.copyOfRange(0, packet.length)
+                    runCatching { loc.send(DatagramPacket(data, data.size, dest)) }
+                }
+            }.apply { isDaemon = true; start() }
+            // Association lives as long as the TCP control connection.
+            client.soTimeout = 0
+            val buf = ByteArray(1024)
+            while (inp.read(buf) >= 0) { /* discard */ }
+            t1.interrupt(); t2.interrupt()
+        } catch (e: Exception) {
+            log("پل پروکسی: UDP ASSOCIATE ناموفق: ${e.message}")
+            runCatching {
+                out.write(byteArrayOf(5, 7, 0, 1, 0, 0, 0, 0, 0, 0)); out.flush()
+            }
+        } finally {
+            runCatching { localUdp?.close() }
+            runCatching { upstreamUdp?.close() }
+            runCatching { upstreamControl?.close() }
         }
     }
 

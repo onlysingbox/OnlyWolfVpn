@@ -193,6 +193,11 @@ dependencies {
     // Tor daemon (libtor.so executable, both ABIs) and Psiphon tunnel-core.
     implementation("info.guardianproject:tor-android:0.4.9.5")
     implementation("ca.psiphon:psiphontunnel:2.0.41")
+    // OpenVPN3 engine (arm64 + armv7 .so) run inside our own
+    // VpnService via IOpenVPNService; its bundled service is removed
+    // in the manifest so only WolfVpnService owns the TUN.
+    implementation("io.github.tim06:openvpn:1.1.3")
+    implementation("io.github.tim06:basevpnprotocols:1.1.1")
     testImplementation(libs.junit)
     testImplementation(libs.org.json)
 }

@@ -84,4 +84,87 @@ class ProfileParserTest {
         )
         assertTrue(outbounds.length() >= 3)
     }
+
+    @Test
+    fun hysteria2Salamander() {
+        val p = ProfileParser.parse(
+            "hysteria2://mypass@example.com:443?sni=cdn.example&insecure=1" +
+                "&obfs=salamander&obfs-password=obfspw#HY2-1"
+        )
+        assertEquals("HY2-1", p.name)
+        assertEquals("hysteria2", p.protocol)
+        val o = JSONObject(p.outboundJson)
+        assertEquals("hysteria", o.getString("protocol"))
+        assertEquals(2, o.getJSONObject("settings").getInt("version"))
+        val ss = o.getJSONObject("streamSettings")
+        assertEquals("hysteria", ss.getString("network"))
+        assertEquals("mypass",
+            ss.getJSONObject("hysteriaSettings").getString("auth"))
+        assertEquals("cdn.example",
+            ss.getJSONObject("tlsSettings").getString("serverName"))
+        // allowInsecure was removed in Xray >= 26 and must not be emitted
+        assertTrue(!ss.getJSONObject("tlsSettings").has("allowInsecure"))
+        val mask = ss.getJSONObject("finalmask").getJSONArray("udp")
+            .getJSONObject(0)
+        assertEquals("salamander", mask.getString("type"))
+        assertEquals("obfspw",
+            mask.getJSONObject("settings").getString("password"))
+        // dialerProxy through first hop is injected by XrayConfig
+        val config = JSONObject(XrayConfig.build(p.outboundJson))
+        val proxy = config.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("aether", proxy.getJSONObject("streamSettings")
+            .getJSONObject("sockopt").getString("dialerProxy"))
+    }
+
+    @Test
+    fun hy2AliasDefaultPortAndBulk() {
+        val bulk = ProfileParser.parseMany(
+            "hy2://pass@host.example?sni=host.example#A\n" +
+            "vless://11111111-2222-3333-4444-555555555555@example.com:443?security=tls#B"
+        )
+        assertEquals(2, bulk.profiles.size)
+        val o = JSONObject(bulk.profiles[0].outboundJson)
+        assertEquals(443, o.getJSONObject("settings").getInt("port"))
+    }
+}
+
+class WireGuardOpenVpnTest {
+    @Test
+    fun wireGuardConf() {
+        val conf = """
+            [Interface]
+            PrivateKey = AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
+            Address = 10.2.0.2/32
+            DNS = 1.1.1.1
+            [Peer]
+            PublicKey = AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
+            Endpoint = wg.example.com:51820
+            AllowedIPs = 0.0.0.0/0, ::/0
+            PersistentKeepalive = 25
+        """.trimIndent()
+        val outbound = ir.onlywolf.vpn.core.WireGuardConfig.parseConf(conf)
+        assertEquals("wireguard", outbound.getString("protocol"))
+        val (host, port) = ir.onlywolf.vpn.core.WireGuardConfig
+            .endpointOf(outbound.toString())
+        assertEquals("wg.example.com", host)
+        assertEquals(51820, port)
+        val relayed = JSONObject(ir.onlywolf.vpn.core.WireGuardConfig
+            .withRelayEndpoint(outbound.toString(), 19000))
+        assertEquals("127.0.0.1:19000", relayed.getJSONObject("settings")
+            .getJSONArray("peers").getJSONObject(0).getString("endpoint"))
+    }
+
+    @Test
+    fun openVpnUdpOnlyRejectedTcpRewritten() {
+        val udp = "client\nproto udp\nremote vpn.example.com 1194\n"
+        assertTrue(ir.onlywolf.vpn.core.OpenVpnConfig.validate(udp) != null)
+        val tcp = "client\nproto tcp-client\nremote vpn.example.com 443\n" +
+            "auth-user-pass\n<ca>\nCERT\n</ca>\n"
+        assertEquals(null, ir.onlywolf.vpn.core.OpenVpnConfig.validate(tcp))
+        val rewritten = ir.onlywolf.vpn.core.OpenVpnConfig
+            .rewrite(tcp, 1819, "user1", "pass1")
+        assertTrue(rewritten.contains("socks-proxy 127.0.0.1 1819"))
+        assertTrue(rewritten.contains("<auth-user-pass>"))
+        assertTrue(rewritten.contains("CERT"))
+    }
 }

@@ -144,12 +144,21 @@ fun OutputScreen(
                     ChoiceChip(palette, "Tor", engine == "tor") { onEngineChange("tor") }
                 }
                 Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip(palette, "WireGuard", engine == "wireguard") { onEngineChange("wireguard") }
+                    ChoiceChip(palette, "OpenVPN", engine == "openvpn") { onEngineChange("openvpn") }
+                }
+                Spacer(Modifier.height(8.dp))
                 Text(
                     when (engine) {
                         "psiphon" -> if (fa) "سایفون جای Xray؛ کانفیگ لازم نیست."
                             else "Psiphon instead of Xray; no config needed."
                         "tor" -> if (fa) "تور جای Xray؛ کانفیگ لازم نیست، کندتر است."
                             else "Tor instead of Xray; no config needed, slower."
+                        "wireguard" -> if (fa) "وایرگارد از داخل هاپ اول؛ فایل .conf را پایین آپلود کن. از پروکسی HTTP رد نمی‌شود."
+                            else "WireGuard through the first hop; upload a .conf below. Not via HTTP proxy."
+                        "openvpn" -> if (fa) "OpenVPN فقط TCP از داخل هاپ اول؛ فایل .ovpn را پایین آپلود کن."
+                            else "OpenVPN TCP only through the first hop; upload a .ovpn below."
                         else -> if (fa) "Xray از داخل هاپ اول به سرورت وصل می‌شود."
                             else "Xray connects to your server through the first hop."
                     },
@@ -242,6 +251,10 @@ fun OutputScreen(
                 )
             }
         }
+        // Hidden (collapsible) WireGuard / OpenVPN upload sections,
+        // like the Xray profiles section below.
+        UploadConfigSection(palette, fa, kind = "wireguard")
+        UploadConfigSection(palette, fa, kind = "openvpn")
         SettingsCard(palette) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
@@ -373,6 +386,168 @@ fun CountryDropdown(
                                 else FontWeight.Normal,
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Collapsible upload section for WireGuard (.conf) / OpenVPN (.ovpn).
+ * The file is picked from the phone (SAF), validated, and stored in
+ * settings prefs; the service reads it at connect time.
+ */
+@Composable
+fun UploadConfigSection(palette: Palette, fa: Boolean, kind: String) {
+    val context = LocalContext.current
+    val prefs = remember {
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    }
+    var expanded by remember { mutableStateOf(false) }
+    var fileName by remember {
+        mutableStateOf(prefs.getString(
+            if (kind == "wireguard") "wg_name" else "ovpn_name", "") ?: "")
+    }
+    var message by remember { mutableStateOf<String?>(null) }
+    var ovpnUser by remember {
+        mutableStateOf(prefs.getString("ovpn_user", "") ?: "")
+    }
+    var ovpnPass by remember {
+        mutableStateOf(prefs.getString("ovpn_pass", "") ?: "")
+    }
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val name = uri.lastPathSegment?.substringAfterLast('/') ?: kind
+        val text = runCatching {
+            context.contentResolver.openInputStream(uri)
+                ?.bufferedReader()?.readText()
+        }.getOrNull()
+        if (text.isNullOrBlank()) {
+            message = if (fa) "فایل خوانده نشد" else "Could not read file"
+            return@rememberLauncherForActivityResult
+        }
+        if (kind == "wireguard") {
+            runCatching { ir.onlywolf.vpn.core.WireGuardConfig.parseConf(text) }
+                .onSuccess { outbound ->
+                    prefs.edit()
+                        .putString("wg_outbound", outbound.toString())
+                        .putString("wg_name", name).apply()
+                    fileName = name
+                    message = if (fa) "فایل وایرگارد ذخیره شد ✓"
+                        else "WireGuard file saved ✓"
+                }
+                .onFailure {
+                    message = it.message ?: "WireGuard .conf invalid"
+                }
+        } else {
+            val error = ir.onlywolf.vpn.core.OpenVpnConfig.validate(text)
+            if (error != null) {
+                message = error
+            } else {
+                prefs.edit()
+                    .putString("ovpn_config", text)
+                    .putString("ovpn_name", name).apply()
+                fileName = name
+                message = if (fa) "فایل OpenVPN ذخیره شد ✓"
+                    else "OpenVPN file saved ✓"
+            }
+        }
+    }
+    SettingsCard(palette) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (kind == "wireguard")
+                        if (fa) "وایرگارد (فایل .conf)" else "WireGuard (.conf file)"
+                    else
+                        if (fa) "OpenVPN (فایل .ovpn)" else "OpenVPN (.ovpn file)",
+                    color = palette.text, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(if (expanded) "▲" else "▼", color = Cyan,
+                    fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            }
+            if (expanded) {
+                Text(
+                    when {
+                        fileName.isNotBlank() ->
+                            (if (fa) "فایل فعلی: " else "Current file: ") + fileName
+                        kind == "wireguard" ->
+                            if (fa) "فایلی آپلود نشده؛ .conf را از گوشی انتخاب کن."
+                            else "No file yet; pick a .conf from your phone."
+                        else ->
+                            if (fa) "فایلی آپلود نشده؛ .ovpn (فقط TCP) را از گوشی انتخاب کن."
+                            else "No file yet; pick a .ovpn (TCP only) from your phone."
+                    },
+                    color = palette.subText, fontSize = 13.sp,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { launcher.launch(arrayOf("*/*")) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Blue, contentColor = Color.White),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text(if (fa) "آپلود از گوشی" else "Upload from phone",
+                            fontSize = 13.sp)
+                    }
+                    if (fileName.isNotBlank()) {
+                        Button(
+                            onClick = {
+                                if (kind == "wireguard") {
+                                    prefs.edit().remove("wg_outbound")
+                                        .remove("wg_name").apply()
+                                } else {
+                                    prefs.edit().remove("ovpn_config")
+                                        .remove("ovpn_name").apply()
+                                }
+                                fileName = ""
+                                message = null
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Red.copy(alpha = 0.85f),
+                                contentColor = Color.White),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text(if (fa) "حذف" else "Delete", fontSize = 13.sp)
+                        }
+                    }
+                }
+                if (kind == "openvpn") {
+                    OutlinedTextField(
+                        value = ovpnUser,
+                        onValueChange = {
+                            ovpnUser = it
+                            prefs.edit().putString("ovpn_user", it.trim()).apply()
+                        },
+                        label = {
+                            Text(if (fa) "نام کاربری OpenVPN (اگر لازم دارد)"
+                                else "OpenVPN username (if required)")
+                        },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    )
+                    OutlinedTextField(
+                        value = ovpnPass,
+                        onValueChange = {
+                            ovpnPass = it
+                            prefs.edit().putString("ovpn_pass", it).apply()
+                        },
+                        label = {
+                            Text(if (fa) "رمز OpenVPN" else "OpenVPN password")
+                        },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    )
+                }
+                message?.let {
+                    Text(it, color = Cyan, fontSize = 12.sp)
                 }
             }
         }

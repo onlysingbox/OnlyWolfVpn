@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
@@ -289,6 +290,8 @@ fun HomeScreen(
                         OvalOption("xray", "✕", "Xray"),
                         OvalOption("psiphon", "Ψ", "Psiphon"),
                         OvalOption("tor", "🧅", "Tor"),
+                        OvalOption("wireguard", "🛡", "WireGuard"),
+                        OvalOption("openvpn", "🔐", "OpenVPN"),
                     ),
                     selected = engine,
                     enabled = !state.isBusy && !state.isUp,
@@ -356,7 +359,9 @@ fun HomeScreen(
 
         val engineActive = state is ConnectionState.StartingXray ||
             state is ConnectionState.StartingPsiphon ||
-            state is ConnectionState.StartingTor
+            state is ConnectionState.StartingTor ||
+            state is ConnectionState.StartingWireGuard ||
+            state is ConnectionState.StartingOpenVpn
         val firstDone = engineActive || state is ConnectionState.StartingTun || state.isUp
         val engineDone = state is ConnectionState.StartingTun || state.isUp
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -642,36 +647,44 @@ fun OvalSelector(
     enabled: Boolean,
     onSelect: (String) -> Unit,
 ) {
+    // Fixed size for BOTH ovals (Omid: right oval must not be bigger
+    // than the left/input oval even with more items, width included);
+    // items share the height equally.
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
         modifier = Modifier
+            .width(64.dp)
+            .height(208.dp)
             .clip(RoundedCornerShape(40.dp))
             .background(Color(0xFF0B1E3A).copy(alpha = 0.85f))
             .border(1.dp, Cyan.copy(alpha = 0.35f), RoundedCornerShape(40.dp))
-            .padding(horizontal = 6.dp, vertical = 12.dp),
+            .padding(horizontal = 4.dp, vertical = 8.dp),
     ) {
         options.forEach { option ->
             val isSelected = option.id == selected
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
                 modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
                     .clip(RoundedCornerShape(28.dp))
                     .background(
                         if (isSelected) Brush.verticalGradient(listOf(Teal, Color(0xFF0F766E)))
                         else Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
                     )
                     .clickable(enabled = enabled) { onSelect(option.id) }
-                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                    .padding(horizontal = 2.dp, vertical = 2.dp),
             ) {
                 Text(
                     option.icon,
                     color = if (isSelected) Color.White else Cyan.copy(alpha = 0.85f),
-                    fontSize = if (isSelected) 23.sp else 18.sp,
+                    fontSize = if (isSelected) 20.sp else 16.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 if (isSelected) {
-                    Text(option.label, color = Color.White, fontSize = 10.sp,
+                    Text(option.label, color = Color.White, fontSize = 9.sp, maxLines = 1,
                         fontWeight = FontWeight.Bold)
                 }
             }

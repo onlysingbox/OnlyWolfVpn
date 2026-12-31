@@ -146,7 +146,7 @@ private fun WolfApp() {
     var engine by remember {
         // Output is only Xray/Psiphon/Tor; migrate old aether/proxy engines.
         val saved = prefs.getString("engine", "xray") ?: "xray"
-        mutableStateOf(if (saved in listOf("xray", "psiphon", "tor")) saved else "xray")
+        mutableStateOf(if (saved in listOf("xray", "psiphon", "tor", "wireguard", "openvpn")) saved else "xray")
     }
     var proxyEnabled by remember { mutableStateOf(prefs.getBoolean("proxy_enabled", false)) }
     var proxyType by remember { mutableStateOf(prefs.getString("proxy_type", "socks5") ?: "socks5") }

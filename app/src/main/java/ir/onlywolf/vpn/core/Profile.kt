@@ -29,7 +29,7 @@ data class Profile(
 }
 
 /**
- * Parses VLESS / VMess / Trojan / Shadowsocks share links into Xray outbound
+ * Parses VLESS / VMess / Trojan / Shadowsocks / Hysteria2 share links into Xray outbound
  * JSON (pre-v26.12.22 nested vnext/servers format, matching the pinned core).
  * The dialerProxy sockopt is injected later by [XrayConfig].
  */
@@ -41,7 +41,7 @@ object ProfileParser {
         val duplicates: Int,
     )
 
-    private val linkRegex = Regex("""(?i)(?:vless|vmess|trojan|ss)://[^\s<>"']+""")
+    private val linkRegex = Regex("""(?i)(?:vless|vmess|trojan|ss|hysteria2|hy2)://[^\s<>"']+""")
 
     /** Parse many pasted configs at once (newline/space separated, mixed
      *  protocols, or a base64 subscription blob). Dedupes by exact link. */
@@ -57,7 +57,7 @@ object ProfileParser {
             .map { it.value.trimEnd(',', ';', ')', ']', '}', '.') }
             .toList()
         if (links.isEmpty()) {
-            return BulkResult(emptyList(), listOf("کانفیگی پیدا نشد (vless/vmess/trojan/ss)"), 0)
+            return BulkResult(emptyList(), listOf("کانفیگی پیدا نشد (vless/vmess/trojan/ss/hysteria2/hy2)"), 0)
         }
         val seen = mutableSetOf<String>()
         val profiles = mutableListOf<Profile>()
@@ -74,15 +74,20 @@ object ProfileParser {
 
     fun parse(linkRaw: String): Profile {
         val link = linkRaw.trim()
+        val lower = link.lowercase()
         val outbound = when {
-            link.startsWith("vless://") -> parseVless(link)
-            link.startsWith("vmess://") -> parseVmess(link)
-            link.startsWith("trojan://") -> parseTrojan(link)
-            link.startsWith("ss://") -> parseShadowsocks(link)
-            else -> throw IllegalArgumentException("پروتکل پشتیبانی نمی‌شود (vless/vmess/trojan/ss)")
+            lower.startsWith("vless://") -> parseVless(link)
+            lower.startsWith("vmess://") -> parseVmess(link)
+            lower.startsWith("trojan://") -> parseTrojan(link)
+            lower.startsWith("ss://") -> parseShadowsocks(link)
+            lower.startsWith("hysteria2://") || lower.startsWith("hy2://") ->
+                parseHysteria2(link)
+            else -> throw IllegalArgumentException(
+                "پروتکل پشتیبانی نمی‌شود (vless/vmess/trojan/ss/hysteria2/hy2)")
         }
         val name = outbound.remove("_name") as? String
         val protocol = outbound.getString("protocol")
+            .let { if (it == "hysteria") "hysteria2" else it }
         return Profile(
             id = UUID.randomUUID().toString(),
             name = name?.takeIf { it.isNotBlank() } ?: protocol.uppercase(),
@@ -199,6 +204,93 @@ object ProfileParser {
         return outbound
     }
 
+
+    // ---------- Hysteria2 (inside Xray output, no separate button) ----------
+
+    private fun parseHysteria2(link: String): JSONObject {
+        val rest = link.substringAfter("://")
+        var s = rest
+        var name = ""
+        if ('#' in s) {
+            name = urlDecode(s.substringAfter('#'))
+            s = s.substringBefore('#')
+        }
+        var query = emptyMap<String, String>()
+        if ('?' in s) {
+            query = s.substringAfter('?').split('&').filter { it.isNotBlank() }
+                .associate {
+                    urlDecode(it.substringBefore('=')) to
+                        urlDecode(it.substringAfter('=', ""))
+                }
+            s = s.substringBefore('?')
+        }
+        s = s.trimEnd('/')
+        val auth = if ('@' in s) urlDecode(s.substringBeforeLast('@')) else ""
+        val hostPort = s.substringAfterLast('@').substringBefore('/')
+        // Port hopping forms: host:443,20000-30000 or ?mport=20000-30000.
+        // Pinned Xray hysteria outbound takes a single port, so the
+        // first port is used.
+        val host: String
+        var port = 443
+        if (hostPort.startsWith("[")) {
+            host = hostPort.substringAfter('[').substringBefore(']')
+            hostPort.substringAfter("]:", "").substringBefore(',')
+                .substringBefore('-').toIntOrNull()?.let { port = it }
+        } else if (':' in hostPort) {
+            host = hostPort.substringBeforeLast(':')
+            hostPort.substringAfterLast(':').substringBefore(',')
+                .substringBefore('-').toIntOrNull()?.let { port = it }
+        } else {
+            host = hostPort
+        }
+        query["mport"]?.substringBefore(',')?.substringBefore('-')
+            ?.toIntOrNull()?.let { if (':' !in hostPort) port = it }
+        require(host.isNotBlank()) { "آدرس سرور هیستریا۲ خالی است" }
+        require(auth.isNotBlank()) { "پسورد هیستریا۲ در کانفیگ نیست" }
+
+        val tls = JSONObject()
+        tls.put("serverName",
+            query["sni"]?.takeIf { it.isNotBlank() }
+                ?: query["peer"]?.takeIf { it.isNotBlank() } ?: host)
+        val alpn = query["alpn"]?.takeIf { it.isNotBlank() }
+            ?.split(",")?.map { it.trim() } ?: listOf("h3")
+        tls.put("alpn", JSONArray(alpn))
+        query["fp"]?.takeIf { it.isNotBlank() }
+            ?.let { tls.put("fingerprint", it) }
+        // insecure=1 cannot skip verification in Xray >= 26
+        // (allowInsecure removed); pinSHA256 is the working form.
+        (query["pinSHA256"] ?: query["pcs"])?.takeIf { it.isNotBlank() }
+            ?.let { tls.put("pinnedPeerCertSha256", it.lowercase()) }
+        query["vcn"]?.takeIf { it.isNotBlank() }
+            ?.let { tls.put("verifyPeerCertByName", it) }
+
+        val stream = JSONObject()
+            .put("network", "hysteria")
+            .put("security", "tls")
+            .put("tlsSettings", tls)
+            .put("hysteriaSettings", JSONObject()
+                .put("version", 2).put("auth", auth))
+        val obfs = query["obfs"]?.lowercase()
+        if (!obfs.isNullOrBlank()) {
+            require(obfs == "salamander" || obfs == "gecko") {
+                "obfs هیستریا۲ پشتیبانی نمی‌شود: $obfs"
+            }
+            val maskSettings = JSONObject().put(
+                "password", query["obfs-password"] ?: "")
+            if (obfs == "gecko") maskSettings.put("packetSize", "512-1200")
+            stream.put("finalmask", JSONObject().put("udp", JSONArray().put(
+                JSONObject().put("type", "salamander")
+                    .put("settings", maskSettings))))
+        }
+        val outbound = JSONObject()
+            .put("protocol", "hysteria")
+            .put("settings", JSONObject()
+                .put("version", 2).put("address", host).put("port", port))
+            .put("streamSettings", stream)
+        outbound.put("_name", name)
+        return outbound
+    }
+
     // ---------- stream settings ----------
 
     private fun streamSettings(q: Map<String, String>, defaultSecurity: String): JSONObject {
@@ -213,9 +305,13 @@ object ProfileParser {
                 q["alpn"]?.takeIf { it.isNotBlank() }?.let {
                     tls.put("alpn", JSONArray(it.split(",").map { s -> s.trim() }))
                 }
-                if (q["allowInsecure"] == "1" || q["insecure"] == "1") {
-                    tls.put("allowInsecure", true)
-                }
+                // Xray >= 26 removed allowInsecure (config fails to
+                // load); pinning is the replacement. insecure=1 alone
+                // can no longer skip verification in Xray.
+                (q["pinSHA256"] ?: q["pcs"])?.takeIf { it.isNotBlank() }
+                    ?.let { tls.put("pinnedPeerCertSha256", it.lowercase()) }
+                q["vcn"]?.takeIf { it.isNotBlank() }
+                    ?.let { tls.put("verifyPeerCertByName", it) }
                 ss.put("tlsSettings", tls)
             }
             "reality" -> {

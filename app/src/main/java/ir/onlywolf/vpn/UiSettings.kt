@@ -966,8 +966,8 @@ fun AddProfileDialog(
                     maxLines = 8,
                 )
                 Text(
-                    if (fa) "می‌تونی چند کانفیگ رو با هم بچسبونی؛ هر کدوم تو یه خط."
-                    else "You can paste several configs at once, one per line.",
+                    if (fa) "می‌تونی چند کانفیگ رو با هم بچسبونی؛ هر کدوم تو یه خط. هیستریا۲ (hysteria2/hy2) هم مثل بقیه همین‌جا اضافه می‌شه."
+                    else "You can paste several configs at once, one per line. Hysteria2 (hysteria2/hy2) works here too.",
                     color = palette.subText, fontSize = 12.sp,
                     modifier = Modifier.padding(top = 6.dp),
                 )
