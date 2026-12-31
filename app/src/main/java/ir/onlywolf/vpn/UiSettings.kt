@@ -153,6 +153,8 @@ fun SettingsScreen(
     onPeerMasqueChange: (String) -> Unit,
     peerWg: String,
     onPeerWgChange: (String) -> Unit,
+    endpointAuto: Boolean,
+    onEndpointAutoChange: (Boolean) -> Unit,
     bestEndpoint: String,
     bestProtocol: String,
     endpointScan: ir.onlywolf.vpn.service.EndpointScanState,
@@ -256,8 +258,9 @@ fun SettingsScreen(
                     val faD: String, val enD: String, val proto: String,
                     val transport: String, val fragment: Boolean, val scan: String)
                 val modes = listOf(
+                    Mode("🤖","خودکار","Auto","همه‌چیز خودکار: پروتکل، ترنسپورت، SNI و اندپوینت بهترین خودش انتخاب می‌شود","Everything auto: protocol, transport, SNI and endpoint pick the best themselves","auto","auto",true,"auto"),
                     Mode("⚡","سریع","Fast","MASQUE H3 + اسکن turbo؛ کمترین تأخیر","MASQUE H3 + turbo scan; lowest latency","masque","h3",false,"turbo"),
-                    Mode("🛡️","ضد فیلتر","Anti-DPI","MASQUE H2 + فرگمنت TLS + چرخش SNI سالم، بعد H3","MASQUE H2 + TLS fragment + healthy SNI rotation, then H3","masque","h2",true,"balanced"),
+                    Mode("🛡️","ضد فیلتر","Anti-DPI","اول MASQUE H3 با چرخش SNI، بعد H2 + فرگمنت TLS روی چند اندپوینت","MASQUE H3 SNI rotation first, then H2 + TLS fragment on several endpoints","masque","h2",true,"balanced"),
                     Mode("🔄","خودکار UAC","UAC Auto","MASQUE ← Gool ← WireGuard ← Classic","MASQUE → Gool → WireGuard → Classic","auto","h3",true,"balanced"),
                     Mode("🐺","Gool","Gool","WireGuard روی MASQUE","WireGuard over MASQUE","gool","h3",true,"balanced"),
                     Mode("🔐","WireGuard","WireGuard","وایرگارد مستقیم + نویز aggressive + پورت 443/53","Direct WireGuard + aggressive noize + ports 443/53","wg","none",true,"balanced"),
@@ -278,6 +281,11 @@ fun SettingsScreen(
                                 onTransportChange(m.transport)
                                 onFragmentChange(m.fragment)
                                 onScanChange(m.scan)
+                                if (m.proto == "auto" && m.transport == "auto") {
+                                    onSniChange("")
+                                    onOpenerChange("auto")
+                                    onNat64Change("auto")
+                                }
                             }
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -597,6 +605,7 @@ fun SettingsScreen(
                     fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip(palette, if (fa) "خودکار" else "Auto", aetherTransport == "auto") { onTransportChange("auto") }
                     ChoiceChip(palette, "Nothing", aetherTransport == "none") { onTransportChange("none") }
                     ChoiceChip(palette, "HTTP/3 (H3)", aetherTransport == "h3") { onTransportChange("h3") }
                     ChoiceChip(palette, "HTTP/2 (H2)", aetherTransport == "h2") { onTransportChange("h2") }
@@ -629,6 +638,7 @@ fun SettingsScreen(
                     fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip(palette, if (fa) "خودکار" else "Auto", aetherScan == "auto") { onScanChange("auto") }
                     ChoiceChip(palette, "turbo", aetherScan == "turbo") { onScanChange("turbo") }
                     ChoiceChip(palette, "balanced", aetherScan == "balanced") { onScanChange("balanced") }
                     ChoiceChip(palette, "thorough", aetherScan == "thorough") { onScanChange("thorough") }
@@ -650,6 +660,19 @@ fun SettingsScreen(
                     fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
                 Text(strings.endpointHint, color = palette.subText, fontSize = 12.sp)
+                Spacer(Modifier.height(10.dp))
+                Row(modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(if (fa) "🤖 اندپوینت خودکار هنگام اتصال" else "🤖 Auto endpoint on connect",
+                            color = palette.text, fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold)
+                        Text(if (fa) "روشن باشد خودش بهترین اندپوینت را پیدا، اعمال و ذخیره می‌کند؛ لازم نیست دستی انتخاب کنی"
+                             else "When on, the best endpoint is found, applied and saved itself; no manual pick needed",
+                            color = palette.subText, fontSize = 12.sp)
+                    }
+                    Switch(checked = endpointAuto, onCheckedChange = onEndpointAutoChange)
+                }
                 Spacer(Modifier.height(10.dp))
                 val peerRegex = Regex("^\\d{1,3}(\\.\\d{1,3}){3}:\\d{1,5}$")
                 OutlinedTextField(

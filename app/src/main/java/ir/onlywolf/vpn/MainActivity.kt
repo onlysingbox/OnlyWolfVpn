@@ -176,6 +176,8 @@ private fun WolfApp() {
     val psiphonRegions = remember {
         (prefs.getString("psiphon_regions", "") ?: "").split(",").filter { it.isNotBlank() }
     }
+    var endpointAuto by remember {
+        mutableStateOf(prefs.getBoolean("aether_endpoint_auto", true)) }
     var peerMasque by remember { mutableStateOf(prefs.getString("aether_peer_masque", "") ?: "") }
     var peerWg by remember { mutableStateOf(prefs.getString("aether_peer_wg", "") ?: "") }
     var bestEndpoint by remember { mutableStateOf(prefs.getString("aether_best_endpoint", "") ?: "") }
@@ -443,6 +445,11 @@ private fun WolfApp() {
                                 onPeerWgChange = {
                                     peerWg = it
                                     prefs.edit().putString("aether_peer_wg", it.trim()).apply()
+                                },
+                                endpointAuto = endpointAuto,
+                                onEndpointAutoChange = {
+                                    endpointAuto = it
+                                    prefs.edit().putBoolean("aether_endpoint_auto", it).apply()
                                 },
                                 bestEndpoint = bestEndpoint,
                                 bestProtocol = bestProtocol,

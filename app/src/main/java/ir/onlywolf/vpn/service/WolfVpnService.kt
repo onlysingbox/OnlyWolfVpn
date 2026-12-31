@@ -381,16 +381,21 @@ class WolfVpnService : VpnService() {
         prefs: android.content.SharedPreferences,
     ): Boolean {
         val chosen = prefs.getString("aether_protocol", "auto") ?: "auto"
-        val scan = prefs.getString("aether_scan", "balanced") ?: "balanced"
+        val scanPref = prefs.getString("aether_scan", "auto") ?: "auto"
+        val scan = if (scanPref == "auto") "balanced" else scanPref
         val fallback = prefs.getBoolean("aether_fallback", true)
-        val transport = prefs.getString("aether_transport", "h3")
-            ?.takeIf { it in listOf("h2", "h3", "none") } ?: "h3"
+        val transport = prefs.getString("aether_transport", "auto")
+            ?.takeIf { it in listOf("auto", "h2", "h3", "none") } ?: "auto"
         val fragment = prefs.getBoolean("aether_fragment", true)
         // User pick first, then the curated healthy catalog. Legacy
         // installs may hold a whole reordered list; its first entry
         // is the remembered winner and stays first.
         val sniPool = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "")
         val sni = sniPool.first()
+        if (prefs.getBoolean("aether_endpoint_auto", true)) {
+            LogBus.log(LogSource.SYSTEM,
+                "اندپوینت خودکار روشن است؛ بهترین اندپوینت خودش پیدا و ذخیره می‌شود")
+        }
         LogBus.log(LogSource.SYSTEM,
             "SNI انتخابی: $sni — لیست چرخش (${sniPool.size}): " +
                 sniPool.take(12).joinToString(", "))
@@ -418,10 +423,24 @@ class WolfVpnService : VpnService() {
                         120_000, noize = "aggressive"))
                 }
                 chosen == "masque" && transport == "h2" -> {
-                    // Anti-DPI: short fresh H2 tries per SNI, then the
-                    // H3 path that is proven on Omid's networks.
-                    addAll(masqueAttempts("h2", 8, 45_000))
-                    addAll(masqueAttempts("h3", 3, 45_000))
+                    // Anti-DPI log (build 103): H2 TCP to a forced
+                    // peer 162.159.198.2:443 with fragmented
+                    // ClientHello never validated. So: proven H3
+                    // first with SNI rotation, then H2 across
+                    // several SNIs AND seed endpoints with a longer
+                    // 60s window each (fresh scan, no pinned peer).
+                    addAll(masqueAttempts("h3", 4, 45_000))
+                    val h2Seeds = listOf(
+                        "162.159.198.2:443", "162.159.199.1:443",
+                        "162.159.197.1:443", "188.114.98.1:443",
+                        "162.159.198.1:443", "188.114.99.1:443",
+                        "162.159.199.2:443", "188.114.97.1:443")
+                    sniPool.take(8).forEachIndexed { i, name ->
+                        add(Attempt("masque", name, "h2", "balanced",
+                            60_000, freshPeer = true,
+                            peer = h2Seeds[i % h2Seeds.size],
+                            forceFragment = true))
+                    }
                     if (fallback) {
                         add(Attempt("gool", sni, "h3", "balanced", 120_000))
                         add(Attempt("wg", sni, "none", "balanced", 75_000,
@@ -429,8 +448,14 @@ class WolfVpnService : VpnService() {
                     }
                 }
                 chosen == "masque" -> {
-                    addAll(masqueAttempts(
-                        if (transport == "none") "h3" else transport, 8, 45_000))
+                    if (transport == "auto") {
+                        // Auto transport: H3 first, H2+fragment next.
+                        addAll(masqueAttempts("h3", 4, 45_000))
+                        addAll(masqueAttempts("h2", 4, 60_000))
+                    } else {
+                        addAll(masqueAttempts(
+                            if (transport == "none") "h3" else transport, 8, 45_000))
+                    }
                     if (fallback) {
                         add(Attempt("gool", sni, "h3", "balanced", 120_000))
                         add(Attempt("wg", sni, "none", "balanced", 75_000,
@@ -1124,8 +1149,8 @@ class WolfVpnService : VpnService() {
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         val scan = if (protocol == "wg") "thorough" else "ironclad"
         val sni = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "").first()
-        val transport = prefs.getString("aether_transport", "h3")
-            ?.takeIf { it in listOf("h2", "h3", "none") } ?: "h3"
+        val transport = prefs.getString("aether_transport", "auto")
+            ?.takeIf { it in listOf("auto", "h2", "h3", "none") } ?: "auto"
         val fragment = prefs.getBoolean("aether_fragment", true)
         _endpointScan.value = EndpointScanState(
             running = true, protocol = protocol,
