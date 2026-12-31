@@ -26,6 +26,7 @@ import ir.onlywolf.vpn.core.FirstHopProxy
 import ir.onlywolf.vpn.core.ProxyBridge
 import ir.onlywolf.vpn.core.ProxySettings
 import ir.onlywolf.vpn.core.LogBus
+import ir.onlywolf.vpn.core.MasqueEndpoints
 import ir.onlywolf.vpn.core.LogSource
 import ir.onlywolf.vpn.core.SniCatalog
 import ir.onlywolf.vpn.core.SocksProbe
@@ -603,11 +604,10 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // several SNIs AND seed endpoints with a longer
                     // 60s window each (fresh scan, no pinned peer).
                     addAll(masqueAttempts("h3", 4, 45_000))
-                    val h2Seeds = listOf(
-                        "162.159.198.2:443", "162.159.199.1:443",
-                        "162.159.197.1:443", "188.114.98.1:443",
-                        "162.159.198.1:443", "188.114.99.1:443",
-                        "162.159.199.2:443", "188.114.97.1:443")
+                    // Expanded Cloudflare ranges (162.159.192-199,
+                    // 188.114.96-99, fallback ports) — filtered IPs
+                    // in Iran rotate to open neighbours.
+                    val h2Seeds = MasqueEndpoints.masqueSeeds(24)
                     sniPool.take(8).forEachIndexed { i, name ->
                         add(Attempt("masque", name, "h2", "balanced",
                             60_000, freshPeer = true,
@@ -1491,9 +1491,16 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     Stage("پورت 53 روی 188.114.96.1", "balanced", "balanced", "188.114.96.1:53", 45_000),
                     Stage("پورت 123 روی 188.114.97.1", "balanced", "balanced", "188.114.97.1:123", 45_000),
                     Stage("پورت 2408 روی 162.159.195.1", "balanced", "aggressive", "162.159.195.1:2408", 45_000),
+                    Stage("پورت 2408 روی 162.159.193.1", "balanced", "balanced", "162.159.193.1:2408", 45_000),
+                    Stage("پورت 500 روی 188.114.98.1", "balanced", "aggressive", "188.114.98.1:500", 45_000),
+                    Stage("پورت 1701 روی 188.114.99.1", "balanced", "aggressive", "188.114.99.1:1701", 45_000),
                     Stage("اسکن ironclad + نویز aggressive", "ironclad", "aggressive", null, 240_000),
                     Stage("اسکن stealth + نویز light", "stealth", "light", null, 240_000),
-                ) else listOf(
+                ) else if (protocol == "masque") listOf(
+                    Stage("اسکن balanced (رنج‌های کلادفلر)", "balanced", null, null, SCAN_TIMEOUT_MS),
+                ) + MasqueEndpoints.masqueSeeds(12).map { seed ->
+                    Stage("اندپوینت $seed", "balanced", null, seed, 45_000)
+                } else listOf(
                     Stage("اسکن balanced", "balanced", null, null, SCAN_TIMEOUT_MS),
                 )
                 var found: String? = null
