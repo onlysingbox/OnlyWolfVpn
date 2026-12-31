@@ -99,7 +99,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import java.net.InetSocketAddress
 import java.net.Socket
 
@@ -399,68 +401,188 @@ fun CountryDropdown(
 }
 
 /**
- * Collapsible upload section for WireGuard (.conf) / OpenVPN (.ovpn).
- * The file is picked from the phone (SAF), validated, and stored in
- * settings prefs; the service reads it at connect time.
+ * Collapsible multi-config upload section for WireGuard (.conf) /
+ * OpenVPN (.ovpn), like the Xray profiles list: upload several files
+ * at once, tap to select (✓), delete individually. The selected entry
+ * is mirrored to the legacy prefs keys the service/home read.
+ * OpenVPN profiles with auth-user-pass ask username/password ONCE in
+ * a dialog (password hidden), saved with that config and never asked
+ * again unless the config is re-uploaded without credentials.
  */
+data class UploadedConfig(
+    val id: String, val name: String, val payload: String,
+    val user: String = "", val pass: String = "",
+)
+
 @Composable
 fun UploadConfigSection(palette: Palette, fa: Boolean, kind: String) {
     val context = LocalContext.current
     val prefs = remember {
         context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     }
-    var expanded by remember { mutableStateOf(false) }
-    var fileName by remember {
-        mutableStateOf(prefs.getString(
-            if (kind == "wireguard") "wg_name" else "ovpn_name", "") ?: "")
-    }
-    var message by remember { mutableStateOf<String?>(null) }
-    var ovpnUser by remember {
-        mutableStateOf(prefs.getString("ovpn_user", "") ?: "")
-    }
-    var ovpnPass by remember {
-        mutableStateOf(prefs.getString("ovpn_pass", "") ?: "")
-    }
-    val launcher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val name = uri.lastPathSegment?.substringAfterLast('/') ?: kind
-        val text = runCatching {
-            context.contentResolver.openInputStream(uri)
-                ?.bufferedReader()?.readText()
-        }.getOrNull()
-        if (text.isNullOrBlank()) {
-            message = if (fa) "فایل خوانده نشد" else "Could not read file"
-            return@rememberLauncherForActivityResult
-        }
-        if (kind == "wireguard") {
-            runCatching { ir.onlywolf.vpn.core.WireGuardConfig.parseConf(text) }
-                .onSuccess { outbound ->
-                    prefs.edit()
-                        .putString("wg_outbound", outbound.toString())
-                        .putString("wg_name", name).apply()
-                    fileName = name
-                    message = if (fa) "فایل وایرگارد ذخیره شد ✓"
-                        else "WireGuard file saved ✓"
-                }
-                .onFailure {
-                    message = it.message ?: "WireGuard .conf invalid"
-                }
-        } else {
-            val error = ir.onlywolf.vpn.core.OpenVpnConfig.validate(text)
-            if (error != null) {
-                message = error
-            } else {
-                prefs.edit()
-                    .putString("ovpn_config", text)
-                    .putString("ovpn_name", name).apply()
-                fileName = name
-                message = if (fa) "فایل OpenVPN ذخیره شد ✓"
-                    else "OpenVPN file saved ✓"
+    val listKey = if (kind == "wireguard") "wg_configs" else "ovpn_configs"
+    val selKey = if (kind == "wireguard") "wg_selected_id" else "ovpn_selected_id"
+
+    fun load(): MutableList<UploadedConfig> {
+        val raw = prefs.getString(listKey, "") ?: ""
+        val list = mutableListOf<UploadedConfig>()
+        runCatching {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                list.add(UploadedConfig(
+                    o.getString("id"), o.optString("name"),
+                    o.getString("payload"), o.optString("user"),
+                    o.optString("pass")))
             }
         }
+        if (list.isEmpty()) {
+            // Migrate the old single-file storage.
+            val legacyPayload = prefs.getString(
+                if (kind == "wireguard") "wg_outbound" else "ovpn_config", "") ?: ""
+            if (legacyPayload.isNotBlank()) {
+                list.add(UploadedConfig(
+                    "legacy", prefs.getString(
+                        if (kind == "wireguard") "wg_name" else "ovpn_name", "") ?: kind,
+                    legacyPayload,
+                    prefs.getString("ovpn_user", "") ?: "",
+                    prefs.getString("ovpn_pass", "") ?: ""))
+            }
+        }
+        return list
     }
+
+    var configs by remember { mutableStateOf(load()) }
+    var selectedId by remember {
+        mutableStateOf(prefs.getString(selKey, null)
+            ?: configs.firstOrNull()?.id)
+    }
+    var expanded by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var authFor by remember { mutableStateOf<UploadedConfig?>(null) }
+    var authUser by remember { mutableStateOf("") }
+    var authPass by remember { mutableStateOf("") }
+
+    fun persist(list: List<UploadedConfig>, selected: String?) {
+        val arr = JSONArray()
+        list.forEach { c ->
+            arr.put(JSONObject().put("id", c.id).put("name", c.name)
+                .put("payload", c.payload).put("user", c.user)
+                .put("pass", c.pass))
+        }
+        val sel = list.firstOrNull { it.id == selected } ?: list.firstOrNull()
+        val e = prefs.edit().putString(listKey, arr.toString())
+        if (sel == null) {
+            e.remove(selKey)
+            if (kind == "wireguard") e.remove("wg_outbound").remove("wg_name")
+            else e.remove("ovpn_config").remove("ovpn_name")
+        } else {
+            e.putString(selKey, sel.id)
+            if (kind == "wireguard") {
+                e.putString("wg_outbound", sel.payload).putString("wg_name", sel.name)
+            } else {
+                e.putString("ovpn_config", sel.payload).putString("ovpn_name", sel.name)
+                    .putString("ovpn_user", sel.user).putString("ovpn_pass", sel.pass)
+            }
+        }
+        e.apply()
+        configs = list
+        selectedId = sel?.id
+    }
+
+    fun maybeAskAuth(c: UploadedConfig) {
+        if (kind == "openvpn" && c.user.isBlank() &&
+            ir.onlywolf.vpn.core.OpenVpnConfig.needsAuth(c.payload)) {
+            authUser = ""; authPass = ""; authFor = c
+        }
+    }
+
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val list = configs.toMutableList()
+        var added = 0; var lastAdded: UploadedConfig? = null
+        val errors = mutableListOf<String>()
+        for (uri in uris) {
+            val name = uri.lastPathSegment?.substringAfterLast('/') ?: kind
+            val text = runCatching {
+                context.contentResolver.openInputStream(uri)
+                    ?.bufferedReader()?.readText()
+            }.getOrNull()
+            if (text.isNullOrBlank()) { errors.add(name); continue }
+            val payload: String? = if (kind == "wireguard") {
+                runCatching {
+                    ir.onlywolf.vpn.core.WireGuardConfig.parseConf(text).toString()
+                }.getOrElse { errors.add("$name: ${it.message}"); null }
+            } else {
+                val err = ir.onlywolf.vpn.core.OpenVpnConfig.validate(text)
+                if (err != null) { errors.add("$name: $err"); null } else text
+            }
+            if (payload == null) continue
+            if (list.any { it.payload == payload }) continue // duplicate
+            val c = UploadedConfig(
+                System.nanoTime().toString() + added, name, payload)
+            list.add(c); added++; lastAdded = c
+        }
+        if (added > 0) {
+            persist(list, lastAdded?.id ?: selectedId)
+            message = if (fa) "$added کانفیگ اضافه شد ✓ (کل: ${list.size})"
+                else "$added config(s) added ✓ (total ${list.size})"
+            lastAdded?.let { maybeAskAuth(it) }
+        }
+        if (errors.isNotEmpty()) {
+            message = (message?.plus("\n") ?: "") + errors.joinToString("\n")
+        }
+    }
+
+    // One-time username/password dialog (password hidden), persisted
+    // with the config; not asked again for that config.
+    authFor?.let { target ->
+        AlertDialog(
+            onDismissRequest = { authFor = null },
+            title = {
+                Text(if (fa) "نام کاربری و رمز OpenVPN"
+                    else "OpenVPN username & password")
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        (if (fa) "این فایل یوزر/پس می‌خواهد؛ یک بار وارد کن، ذخیره می‌شود و دیگر نمی‌پرسد: "
+                         else "This file needs credentials; enter once, saved and not asked again: ") +
+                            target.name,
+                        fontSize = 13.sp)
+                    OutlinedTextField(
+                        value = authUser, onValueChange = { authUser = it },
+                        label = { Text(if (fa) "نام کاربری" else "Username") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(
+                        value = authPass, onValueChange = { authPass = it },
+                        label = { Text(if (fa) "رمز" else "Password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(), singleLine = true)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val updated = configs.map {
+                        if (it.id == target.id) it.copy(
+                            user = authUser.trim(), pass = authPass) else it
+                    }
+                    persist(updated, target.id)
+                    authFor = null
+                    message = if (fa) "یوزر/پس ذخیره شد ✓ دیگر نمی‌پرسد"
+                        else "Credentials saved ✓ won't ask again"
+                }) { Text(if (fa) "ذخیره" else "Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { authFor = null }) {
+                    Text(if (fa) "بعداً" else "Later")
+                }
+            },
+        )
+    }
+
     SettingsCard(palette) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -470,10 +592,11 @@ fun UploadConfigSection(palette: Palette, fa: Boolean, kind: String) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    if (kind == "wireguard")
-                        if (fa) "وایرگارد (فایل .conf)" else "WireGuard (.conf file)"
+                    (if (kind == "wireguard")
+                        if (fa) "وایرگارد (فایل .conf)" else "WireGuard (.conf)"
                     else
-                        if (fa) "OpenVPN (فایل .ovpn)" else "OpenVPN (.ovpn file)",
+                        if (fa) "OpenVPN (فایل .ovpn)" else "OpenVPN (.ovpn)") +
+                        if (configs.isNotEmpty()) " (${configs.size})" else "",
                     color = palette.text, fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
@@ -482,86 +605,84 @@ fun UploadConfigSection(palette: Palette, fa: Boolean, kind: String) {
                     fontSize = 16.sp, fontWeight = FontWeight.Bold)
             }
             if (expanded) {
-              LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 210.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-              ) {
-               item {
-                Text(
-                    when {
-                        fileName.isNotBlank() ->
-                            (if (fa) "فایل فعلی: " else "Current file: ") + fileName
-                        kind == "wireguard" ->
-                            if (fa) "فایلی آپلود نشده؛ .conf را از گوشی انتخاب کن."
-                            else "No file yet; pick a .conf from your phone."
-                        else ->
-                            if (fa) "فایلی آپلود نشده؛ .ovpn (فقط TCP) را از گوشی انتخاب کن."
-                            else "No file yet; pick a .ovpn (TCP only) from your phone."
-                    },
-                    color = palette.subText, fontSize = 13.sp,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { launcher.launch(arrayOf("*/*")) },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Blue, contentColor = Color.White),
-                        shape = RoundedCornerShape(10.dp),
-                    ) {
-                        Text(if (fa) "آپلود از گوشی" else "Upload from phone",
-                            fontSize = 13.sp)
-                    }
-                    if (fileName.isNotBlank()) {
-                        Button(
-                            onClick = {
-                                if (kind == "wireguard") {
-                                    prefs.edit().remove("wg_outbound")
-                                        .remove("wg_name").apply()
-                                } else {
-                                    prefs.edit().remove("ovpn_config")
-                                        .remove("ovpn_name").apply()
+                if (configs.isEmpty()) {
+                    Text(
+                        if (kind == "wireguard")
+                            if (fa) "کانفیگی نیست؛ چند فایل .conf را با هم از گوشی انتخاب کن."
+                            else "No configs; pick several .conf files from your phone."
+                        else
+                            if (fa) "کانفیگی نیست؛ چند فایل .ovpn (فقط TCP) را با هم انتخاب کن."
+                            else "No configs; pick several .ovpn (TCP only) files.",
+                        color = palette.subText, fontSize = 13.sp)
+                }
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 210.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(configs, key = { it.id }) { c ->
+                        val selected = c.id == selectedId
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) palette.cardSelected
+                                    else palette.chipBg)
+                                .clickable {
+                                    persist(configs, c.id)
+                                    maybeAskAuth(c)
                                 }
-                                fileName = ""
-                                message = null
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Red.copy(alpha = 0.85f),
-                                contentColor = Color.White),
-                            shape = RoundedCornerShape(10.dp),
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(if (fa) "حذف" else "Delete", fontSize = 13.sp)
+                            Text(if (selected) "✓" else "○",
+                                color = if (selected) Cyan else palette.subText,
+                                fontSize = 18.sp,
+                                modifier = Modifier.padding(horizontal = 6.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(c.name, color = palette.text, fontSize = 15.sp,
+                                    fontWeight = if (selected) FontWeight.Bold
+                                        else FontWeight.Normal)
+                                Text(
+                                    when {
+                                        kind == "wireguard" -> "WIREGUARD"
+                                        c.user.isNotBlank() ->
+                                            if (fa) "OPENVPN — یوزر/پس ذخیره شده ✓"
+                                            else "OPENVPN — credentials saved ✓"
+                                        ir.onlywolf.vpn.core.OpenVpnConfig
+                                            .needsAuth(c.payload) ->
+                                            if (fa) "OPENVPN — یوزر/پس لازم دارد"
+                                            else "OPENVPN — needs credentials"
+                                        else -> "OPENVPN"
+                                    },
+                                    color = Cyan, fontSize = 11.sp)
+                            }
+                            Button(
+                                onClick = {
+                                    val rest = configs.filter { it.id != c.id }
+                                    persist(rest,
+                                        if (selected) rest.firstOrNull()?.id
+                                        else selectedId)
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Red.copy(alpha = 0.85f),
+                                    contentColor = Color.White),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text(if (fa) "حذف" else "Delete", fontSize = 13.sp)
+                            }
                         }
                     }
                 }
-                if (kind == "openvpn") {
-                    OutlinedTextField(
-                        value = ovpnUser,
-                        onValueChange = {
-                            ovpnUser = it
-                            prefs.edit().putString("ovpn_user", it.trim()).apply()
-                        },
-                        label = {
-                            Text(if (fa) "نام کاربری OpenVPN (اگر لازم دارد)"
-                                else "OpenVPN username (if required)")
-                        },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true,
-                    )
-                    OutlinedTextField(
-                        value = ovpnPass,
-                        onValueChange = {
-                            ovpnPass = it
-                            prefs.edit().putString("ovpn_pass", it).apply()
-                        },
-                        label = {
-                            Text(if (fa) "رمز OpenVPN" else "OpenVPN password")
-                        },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true,
-                    )
+                Button(
+                    onClick = { launcher.launch(arrayOf("*/*")) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Blue, contentColor = Color.White),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text(if (fa) "آپلود از گوشی (چند فایل با هم)"
+                        else "Upload from phone (multiple)",
+                        fontSize = 13.sp)
                 }
-                message?.let {
-                    Text(it, color = Cyan, fontSize = 12.sp)
-                }
-               }
-              }
+                message?.let { Text(it, color = Cyan, fontSize = 12.sp) }
             }
         }
     }
