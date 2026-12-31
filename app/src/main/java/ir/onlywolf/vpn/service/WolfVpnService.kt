@@ -1484,21 +1484,33 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         scanJob = scope.launch {
             try {
                 val found = mutableListOf<String>()
+                // Strictly sequential, never together: MASQUE scan
+                // runs to completion (process stopped) first, only
+                // then WireGuard starts. Separate phase messages so
+                // the two results never get confused in the UI.
                 for ((i, protocol) in protocols.withIndex()) {
-                    if (protocols.size > 1) LogBus.log(LogSource.SYSTEM,
-                        "اندپوینت خودکار: تلاش ${i + 1}/${protocols.size} " +
-                            protocolName(protocol))
-                    if (scanEndpointOnce(protocol)) {
+                    val phase = if (protocols.size > 1)
+                        "مرحله ${i + 1} از ${protocols.size}: ${protocolName(protocol)}" else null
+                    if (phase != null) {
+                        _endpointScan.value = EndpointScanState(
+                            running = true, protocol = protocol,
+                            message = "$phase — در حال اسکن…",
+                        )
+                        LogBus.log(LogSource.SYSTEM, "اندپوینت خودکار: $phase شروع شد")
+                    }
+                    if (scanEndpointOnce(protocol, phase)) {
                         found += protocolName(protocol)
                     }
-                    // auto: continue to the other protocol too, so
-                    // both MASQUE and WireGuard fields get filled.
+                    scanProcess?.stop(); scanProcess = null
+                    if (phase != null) LogBus.log(LogSource.SYSTEM,
+                        "اندپوینت خودکار: $phase تمام شد")
+                    if (i < protocols.lastIndex) delay(1_500)
                 }
                 if (protocols.size > 1) {
                     _endpointScan.value = _endpointScan.value.copy(
                         running = false,
                         message = if (found.size == 2)
-                            "هر دو اندپوینت پیدا و در هر دو فیلد ذخیره شد ✓ (MASQUE + WireGuard)"
+                            "تمام شد ✓ اول MASQUE، بعد WireGuard اسکن شد و هر اندپوینت در فیلد خودش ذخیره شد"
                         else if (found.size == 1)
                             "فقط اندپوینت ${found[0]} پیدا شد؛ دیگری روی این شبکه جواب نداد"
                         else
@@ -1514,7 +1526,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         }
     }
 
-    private suspend fun scanEndpointOnce(protocol: String): Boolean {
+    private suspend fun scanEndpointOnce(protocol: String, phase: String? = null): Boolean {
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         val scan = if (protocol == "wg") "thorough" else "ironclad"
         val sni = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "").first()
@@ -1523,7 +1535,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         val fragment = prefs.getBoolean("aether_fragment", true)
         _endpointScan.value = EndpointScanState(
             running = true, protocol = protocol,
-            message = "در حال اسکن ${protocolName(protocol)} برای بهترین اندپوینت… ($scan، ممکن است چند دقیقه طول بکشد)",
+            message = (if (phase != null) "$phase\n" else "") + "در حال اسکن ${protocolName(protocol)} برای بهترین اندپوینت… ($scan، ممکن است چند دقیقه طول بکشد)",
         )
         LogBus.log(LogSource.SYSTEM, "Find Best Endpoint: شروع اسکن ${protocolName(protocol)}")
         run {
@@ -1599,7 +1611,8 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                         val lastLine = scanLines(stageBaseline)
                             .lastOrNull { it.source == LogSource.AETHER }?.text.orEmpty()
                         _endpointScan.value = _endpointScan.value.copy(
-                            message = "اسکن ${protocolName(protocol)} مرحله " +
+                            message = (if (phase != null) "$phase\n" else "") +
+                                "اسکن ${protocolName(protocol)} مرحله " +
                                 "${stageIndex + 1}/${stages.size} (${stage.label})… ${elapsed}s" +
                                 if (lastLine.isNotBlank()) "\n$lastLine" else "",
                         )
@@ -1656,16 +1669,18 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                         .putString("aether_best_protocol", protocol)
                         .apply()
                     _endpointScan.value = EndpointScanState(
-                        running = false, protocol = protocol, endpoint = found,
-                        message = "بهترین اندپوینت ${protocolName(protocol)} پیدا و در فیلد ذخیره شد: $found",
+                        running = phase != null, protocol = protocol, endpoint = found,
+                        message = (if (phase != null) "$phase تمام شد ✓\n" else "") +
+                            "بهترین اندپوینت ${protocolName(protocol)} پیدا و در فیلد خودش ذخیره شد: $found",
                     )
                     LogBus.log(LogSource.SYSTEM, "Find Best Endpoint: $found ذخیره شد")
                     return true
                 } else {
                     val reason = failReason ?: "اندپوینت سالمی پیدا نشد"
                     _endpointScan.value = EndpointScanState(
-                        running = false, protocol = protocol,
-                        message = "پیدا نشد: $reason",
+                        running = phase != null, protocol = protocol,
+                        message = (if (phase != null) "$phase تمام شد\n" else "") +
+                            "اندپوینت ${protocolName(protocol)} پیدا نشد: $reason",
                     )
                     LogBus.log(LogSource.SYSTEM, "Find Best Endpoint ناموفق: $reason")
                     return false
@@ -1674,8 +1689,9 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 throw e
             } catch (e: Exception) {
                 _endpointScan.value = EndpointScanState(
-                    running = false, protocol = protocol,
-                    message = "خطا: ${e.message ?: e.javaClass.simpleName}",
+                    running = phase != null, protocol = protocol,
+                    message = (if (phase != null) "$phase تمام شد\n" else "") +
+                        "خطای ${protocolName(protocol)}: ${e.message ?: e.javaClass.simpleName}",
                 )
                 return false
             } finally {

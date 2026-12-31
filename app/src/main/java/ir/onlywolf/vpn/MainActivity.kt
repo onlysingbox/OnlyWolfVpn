@@ -128,18 +128,32 @@ private fun WolfApp() {
     }
     var dark by remember { mutableStateOf(prefs.getBoolean("dark", true)) }
     var fa by remember { mutableStateOf(prefs.getString("lang", "en") != "en") }
-    var aetherProtocol by remember {
-        // Auto default (one-time migration for existing installs).
-        if (!prefs.getBoolean("aether_auto_default_v1", false)) {
-            prefs.edit().putString("aether_protocol", "auto")
-                .putBoolean("aether_auto_default_v1", true).apply()
+    // Input defaults to Auto on fresh install and once on upgrade:
+    // connection mode Auto must be preselected, not blank. Later
+    // manual choices persist (migration flag prevents re-forcing).
+    remember {
+        if (!prefs.getBoolean("aether_auto_default_v2", false)) {
+            prefs.edit()
+                .putString("aether_protocol", "auto")
+                .putString("aether_transport", "auto")
+                .putString("aether_scan", "auto")
+                .putString("aether_sni", "")
+                .putString("aether_opener", "auto")
+                .putString("aether_nat64", "auto")
+                .putBoolean("aether_fragment", true)
+                .putBoolean("aether_fallback", true)
+                .putBoolean("aether_endpoint_auto", true)
+                .putBoolean("aether_auto_default_v2", true).apply()
         }
+        true
+    }
+    var aetherProtocol by remember {
         mutableStateOf(prefs.getString("aether_protocol", "auto") ?: "auto")
     }
-    var aetherScan by remember { mutableStateOf(prefs.getString("aether_scan", "balanced") ?: "balanced") }
+    var aetherScan by remember { mutableStateOf(prefs.getString("aether_scan", "auto") ?: "auto") }
     var aetherFallback by remember { mutableStateOf(prefs.getBoolean("aether_fallback", true)) }
     var aetherSni by remember { mutableStateOf(prefs.getString("aether_sni", "") ?: "") }
-    var aetherTransport by remember { mutableStateOf(prefs.getString("aether_transport", "h3") ?: "h3") }
+    var aetherTransport by remember { mutableStateOf(prefs.getString("aether_transport", "auto") ?: "auto") }
     var aetherFragment by remember { mutableStateOf(prefs.getBoolean("aether_fragment", true)) }
     var aetherOpener by remember { mutableStateOf(prefs.getString("aether_opener", "auto") ?: "auto") }
     var aetherNat64 by remember { mutableStateOf(prefs.getString("aether_nat64", "auto") ?: "auto") }

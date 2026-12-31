@@ -29,6 +29,10 @@ object XrayConfig {
             val stream = proxy.optJSONObject("streamSettings") ?: JSONObject()
             val sockopt = stream.optJSONObject("sockopt") ?: JSONObject()
             sockopt.put("dialerProxy", "aether")
+            // Server stability: TCP keepalive so idle server
+            // connections survive NAT/MASQUE idle timeouts.
+            sockopt.put("tcpKeepAliveInterval", 15)
+            sockopt.put("tcpKeepAliveIdle", 30)
             stream.put("sockopt", sockopt)
             proxy.put("streamSettings", stream)
         } else {

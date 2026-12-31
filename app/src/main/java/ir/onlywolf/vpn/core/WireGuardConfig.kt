@@ -64,7 +64,7 @@ object WireGuardConfig {
                 // would leave the probe/apps outside the WG peer.
             p["presharedkey"]?.let { peerJson.put("preSharedKey", it) }
             peerJson.put("keepAlive",
-                p["persistentkeepalive"]?.toIntOrNull() ?: 25)
+                p["persistentkeepalive"]?.toIntOrNull() ?: 15)
             peerArray.put(peerJson)
         }
         settings.put("peers", peerArray)
