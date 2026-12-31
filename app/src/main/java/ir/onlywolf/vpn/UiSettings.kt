@@ -710,6 +710,19 @@ fun SettingsScreen(
                     Text(strings.endpointInvalid, color = Red, fontSize = 12.sp,
                         modifier = Modifier.padding(top = 6.dp))
                 }
+                Spacer(Modifier.height(10.dp))
+                Row(modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(if (fa) "🤖 اندپوینت خودکار هنگام اتصال" else "🤖 Auto endpoint on connect",
+                            color = palette.text, fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold)
+                        Text(if (fa) "روشن باشد خودش بهترین اندپوینت را پیدا، اعمال و ذخیره می‌کند"
+                             else "When on, the best endpoint is found, applied and saved itself",
+                            color = palette.subText, fontSize = 12.sp)
+                    }
+                    Switch(checked = endpointAuto, onCheckedChange = onEndpointAutoChange)
+                }
                 if (endpointScan.message.isNotBlank()) {
                     Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {

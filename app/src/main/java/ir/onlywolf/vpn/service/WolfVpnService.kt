@@ -561,8 +561,10 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         // itself; the winner is saved back into the field by
         // saveBestEndpoint. A saved endpoint from another network
         // was the dead peer that blocked Irancell/WiFi.
-        prefs.edit().remove("aether_peer_masque")
-            .remove("aether_peer_wg").apply()
+        if (prefs.getBoolean("aether_endpoint_auto", true)) {
+            prefs.edit().remove("aether_peer_masque")
+                .remove("aether_peer_wg").apply()
+        }
         LogBus.log(LogSource.SYSTEM,
             "اندپوینت خودکار: بهترین اندپوینت برای این شبکه خودش پیدا و ذخیره می‌شود")
         LogBus.log(LogSource.SYSTEM,
@@ -590,8 +592,8 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // while MASQUE H3 carried Psiphon DE fine
                     // before. For Psiphon output stay on proven
                     // MASQUE H3 (more SNIs, longer), NAT64 off.
-                    addAll(masqueAttempts("h3", 8, 60_000))
                     addAll(masqueAttempts("h2", 4, 60_000))
+                    addAll(masqueAttempts("h3", 8, 60_000))
                     add(Attempt("gool", sni, "h3", "balanced", 120_000, nat64 = "off"))
                     add(Attempt("wg", sni, "none", "balanced", 75_000,
                         freshPeer = true, noize = "aggressive"))
@@ -1475,7 +1477,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
     private suspend fun scanEndpointOnce(protocol: String, phase: String? = null): Boolean {
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         val scan = if (protocol == "wg") "thorough" else "ironclad"
-        val sni = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "").first()
+        val sni = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "").firstOrNull() ?: "chatgpt.com"
         val transport = prefs.getString("aether_transport", "auto")
             ?.takeIf { it in listOf("auto", "h2", "h3", "none") } ?: "auto"
         val fragment = prefs.getBoolean("aether_fragment", false)
@@ -1617,7 +1619,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 _endpointScan.value = EndpointScanState(
                     running = phase != null, protocol = protocol,
                     message = (if (phase != null) "$phase تمام شد\n" else "") +
