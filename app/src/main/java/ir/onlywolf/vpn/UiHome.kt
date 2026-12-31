@@ -151,6 +151,27 @@ fun BottomBar(
                 }
             }
         }
+
+        Spacer(Modifier.height(10.dp))
+        // Boxes 2/3 + 3/3: OpenVPN and WireGuard uploaded files.
+        // Bounded height, internal scroll, safe bottom padding so
+        // nothing sits under the phone navigation keys.
+        val homePrefs = LocalContext.current.getSharedPreferences(
+            "settings", android.content.Context.MODE_PRIVATE)
+        EngineFileBox(
+            palette, fa, title = "OpenVPN",
+            fileName = homePrefs.getString("ovpn_name", "") ?: "",
+            selected = engine == "openvpn",
+            onClick = { onEngineChange("openvpn") },
+        )
+        Spacer(Modifier.height(8.dp))
+        EngineFileBox(
+            palette, fa, title = "WireGuard",
+            fileName = homePrefs.getString("wg_name", "") ?: "",
+            selected = engine == "wireguard",
+            onClick = { onEngineChange("wireguard") },
+        )
+        Spacer(Modifier.height(14.dp).navigationBarsPadding())
     }
 }
 
@@ -444,8 +465,12 @@ fun HomeScreen(
                 modifier = Modifier.padding(top = 12.dp),
             )
         } else {
+            // Box 1/3: Xray servers — bounded height, scrolls inside.
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().weight(1f),
+                modifier = Modifier.fillMaxWidth().height(148.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .border(1.dp, Cyan.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                    .padding(6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(profiles, key = { it.id }) { profile ->
@@ -776,3 +801,46 @@ fun LogoImage(modifier: Modifier = Modifier) {
 
 
 /** Output tab: engine selection (Xray/Psiphon/Tor/Aether/Proxy) + profiles. */
+
+/** Small bounded box for an uploaded engine file (OpenVPN/WireGuard). */
+@Composable
+fun EngineFileBox(
+    palette: Palette,
+    fa: Boolean,
+    title: String,
+    fileName: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth().height(64.dp)
+            .clickable { onClick() }
+            .then(
+                if (selected) Modifier.border(2.dp, Cyan, RoundedCornerShape(14.dp))
+                else Modifier
+            ),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (selected) palette.cardSelected else palette.card,
+        ),
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            item {
+                Text(
+                    (if (selected) "✓ " else "○ ") + title,
+                    color = palette.text, fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    if (fileName.isNotBlank()) fileName
+                    else if (fa) "فایلی آپلود نشده؛ از تب خروجی آپلود کن"
+                    else "No file uploaded; upload in Output tab",
+                    color = if (fileName.isNotBlank()) Cyan else palette.subText,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+    }
+}
