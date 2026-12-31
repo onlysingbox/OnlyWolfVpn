@@ -286,6 +286,13 @@ fun SettingsScreen(
                                     onOpenerChange("auto")
                                     onNat64Change("auto")
                                 }
+                                // NAT64 only works on Gool; Fast/
+                                // Anti-DPI/WireGuard auto-disable it.
+                                if (m.proto !in listOf("gool", "auto")) {
+                                    onNat64Change("off")
+                                } else if (m.proto == "gool") {
+                                    onNat64Change("auto")
+                                }
                             }
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -580,7 +587,7 @@ fun SettingsScreen(
                     ChoiceChip(palette, if (fa) "خاموش" else "Off", aetherOpener == "off") { onOpenerChange("off") }
                 }
                 Spacer(Modifier.height(14.dp))
-                Text("NAT64 (Gool)", color = palette.text, fontSize = 16.sp,
+                Text(if (fa) "NAT64 (فقط Gool؛ در Fast خودکار خاموش)" else "NAT64 (Gool only; auto-off in Fast)", color = palette.text, fontSize = 16.sp,
                     fontWeight = FontWeight.Bold)
                 Text(if (fa) "در Gool، هاپ WireGuard از داخل MASQUE و از راه NAT64 عمومی وصل می‌شود؛ کشور خروجی همان کشور NAT64 می‌شود"
                      else "In Gool, the WireGuard hop is dialled inside MASQUE via a public NAT64; exit country follows the NAT64",

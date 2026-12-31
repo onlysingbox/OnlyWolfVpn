@@ -408,6 +408,7 @@ class WolfVpnService : VpnService() {
             val freshPeer: Boolean = false,
             val noize: String? = null, val peer: String? = null,
             val forceFragment: Boolean = false,
+            val nat64: String? = null,
         )
         fun masqueAttempts(tr: String, count: Int, timeout: Long) =
             sniPool.take(count).map {
@@ -419,6 +420,7 @@ class WolfVpnService : VpnService() {
                 chosen == "auto" -> {
                     addAll(masqueAttempts("h3", 6, 45_000))
                     add(Attempt("gool", sni, "h3", "balanced", 120_000))
+                    add(Attempt("gool", sni, "h3", "balanced", 120_000, nat64 = "off"))
                     add(Attempt("wg", sni, "none", "balanced", 75_000,
                         freshPeer = true, noize = "aggressive"))
                     add(Attempt("gool-classic", sni, "none", "balanced",
@@ -458,8 +460,16 @@ class WolfVpnService : VpnService() {
                         addAll(masqueAttempts(
                             if (transport == "none") "h3" else transport, 8, 45_000))
                     }
-                    if (fallback) {
+                    // Fast mode (MASQUE H3 + turbo) must stay MASQUE:
+                    // falling back to Gool silently applied the
+                    // user's NAT64 setting and showed Connected with
+                    // no traffic. Other MASQUE modes may fall back,
+                    // Gool first with NAT64 off if NAT64 breaks it.
+                    val fastMode = transport == "h3" && scanPref == "turbo"
+                    if (fallback && !fastMode) {
                         add(Attempt("gool", sni, "h3", "balanced", 120_000))
+                        add(Attempt("gool", sni, "h3", "balanced", 120_000,
+                            nat64 = "off"))
                         add(Attempt("wg", sni, "none", "balanced", 75_000,
                             freshPeer = true, noize = "aggressive"))
                     }
@@ -511,6 +521,7 @@ class WolfVpnService : VpnService() {
                 quickReconnect = if (attempt.freshPeer) false else null,
                 noizeOverride = attempt.noize,
                 peerOverride = attempt.peer,
+                nat64Override = attempt.nat64,
             )
             // Aether's own validated line (incl. an IR WARP exit) is
             // proof the tunnel carries data.
@@ -533,11 +544,12 @@ class WolfVpnService : VpnService() {
                 XrayConfig.AETHER_SOCKS_PORT, attempt.timeoutMs,
                 earlyAbort = earlyAbort,
             ) { aether?.isAlive == true }
-            if (trafficOk || (aether?.isAlive == true && validated())) {
-                if (!trafficOk) LogBus.log(LogSource.SYSTEM,
-                    "Aether/${protocolName(protocol)} در لاگ تأیید شد " +
-                        "(خروجی WARP، حتی با loc=IR قبول است)؛ " +
-                        "تست HTTPS رد شد ولی تونل را نمی‌کشم")
+            if (trafficOk) {
+                // Real traffic is mandatory: a validated log line
+                // (e.g. Gool's outer MASQUE warp=on while the inner
+                // NAT64 hop is dead) must NOT show Connected with
+                // no internet. SocksProbe accepts any HTTP answer
+                // incl. plain HTTP, so an IR WARP exit still passes.
                 // Stability: retry the probe, but NEVER kill a
                 // validated, still-alive tunnel on probe failure.
                 var stableMs: Long? = null
@@ -548,11 +560,10 @@ class WolfVpnService : VpnService() {
                         if (stableMs == null) delay(2_000)
                     }
                 }
-                if (aether?.isAlive == true && (stableMs != null || validated())) {
+                if (aether?.isAlive == true && stableMs != null) {
                     LogBus.log(LogSource.SYSTEM,
                         "Aether با پروتکل ${protocolName(protocol)} وصل شد" +
-                            (stableMs?.let { " و پایدار است (${it}ms)" }
-                                ?: " (تأیید لاگ Aether)"))
+                            " و پایدار است (${stableMs}ms)"))
                     saveBestEndpoint(protocol)
                     if (protocol == "masque") {
                         // Remember the winner WITHOUT overwriting the
@@ -568,6 +579,9 @@ class WolfVpnService : VpnService() {
                 LogBus.log(LogSource.SYSTEM,
                     "تونل ${protocolName(protocol)} واقعاً قطع شد؛ تلاش بعدی")
             } else {
+                if (validated()) LogBus.log(LogSource.SYSTEM,
+                    "Aether در لاگ validated شد ولی تست ترافیک واقعی رد شد؛ " +
+                        "این اتصال قبول نیست (اینترنت ندارد) و تلاش بعدی انجام می‌شود")
                 LogBus.log(LogSource.SYSTEM,
                     "پروتکل ${protocolName(protocol)} جواب نداد" +
                         if (index < attempts.lastIndex) "؛ تلاش بعدی…" else "")
@@ -892,6 +906,7 @@ class WolfVpnService : VpnService() {
         quickReconnect: Boolean? = null,
         noizeOverride: String? = null,
         peerOverride: String? = null,
+        nat64Override: String? = null,
     ): CoreProcess {
         val dir = File(filesDir, "aether").apply { mkdirs() }
         val bin = File(applicationInfo.nativeLibraryDir, "libaether.so")
@@ -952,14 +967,20 @@ class WolfVpnService : VpnService() {
                 command += listOf("--opener", opener)
             }
         }
+        // NAT64 is ONLY for Gool (WG-over-MASQUE). In Fast/MASQUE,
+        // WireGuard, Classic etc. it is auto-disabled for this
+        // attempt regardless of the saved setting, and logged.
+        val savedNat64 = getSharedPreferences("settings", MODE_PRIVATE)
+            .getString("aether_nat64", "auto") ?: "auto"
         if (protocol == "gool") {
-            // NAT64: Gool dials its WireGuard hop from inside MASQUE
-            // through a public NAT64; exit country follows NAT64.
-            val nat64 = getSharedPreferences("settings", MODE_PRIVATE)
-                .getString("aether_nat64", "auto") ?: "auto"
+            val nat64 = nat64Override ?: savedNat64
             if (nat64 in listOf("auto", "off", "US", "GB", "NL", "FI")) {
                 command += listOf("--nat64", nat64)
+                LogBus.log(LogSource.SYSTEM, "NAT64 روی Gool: $nat64")
             }
+        } else if (savedNat64 != "off") {
+            LogBus.log(LogSource.SYSTEM,
+                "NAT64 ($savedNat64) فقط برای Gool است؛ در ${protocolName(protocol)} خودکار خاموش شد")
         }
         // Manual / found endpoint (Find Best Endpoint in Settings):
         // --peer for MASQUE (and Gool outer hop), --wg-peer for
