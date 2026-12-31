@@ -2042,6 +2042,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             var recoveries = 0
             var psiphonDownChecks = 0
             var tick = 0
+            var lastUidBytes = 0L
             while (isActive && _state.value.isUp &&
                 _state.value !is ConnectionState.KillSwitch
             ) {
@@ -2075,13 +2076,21 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // (injected in config) + state callbacks drive
                     // recovery, wake/wifi locks keep it alive screen-off.
                     continue
-                } else if (engine == "psiphon" && tick % 4 != 0) {
-                    // Probe Psiphon every 20s, not 5s: the probe is
-                    // also keepalive traffic through Aether+Psiphon,
-                    // but 5s probing overloaded the nested tunnel.
+                } else if (tick % 3 != 0) {
+                    // Probe every 15s for all engines: 5s probing on
+                    // lossy Irancell/WiFi caused false failures and
+                    // full-teardown loops (whole internet flapping).
                     continue
                 } else {
-                    val ms = SocksProbe.probe(finalSocksPort, timeoutMs = 8_000)
+                    // If real app traffic is flowing, the tunnel is
+                    // alive even if probe destinations are blocked.
+                    val uidBytes = TrafficStats.getUidRxBytes(Process.myUid()) +
+                        TrafficStats.getUidTxBytes(Process.myUid())
+                    val flowing = lastUidBytes > 0 &&
+                        uidBytes - lastUidBytes > 50_000
+                    lastUidBytes = uidBytes
+                    val ms = if (flowing) 1L else
+                        SocksProbe.probe(finalSocksPort, timeoutMs = 8_000)
                     if (ms == null) {
                         probeFailures++
                         LogBus.log(
@@ -2089,7 +2098,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                             "پروب سلامت تونل ناموفق ($probeFailures)؛ " +
                                 "منتظر اتصال مجدد داخلی Aether…",
                         )
-                        val threshold = if (engine == "psiphon") 6 else 6 // psiphon: 6x20s=2min
+                        val threshold = 8 // 8x15s=2min of real silence before teardown
                         if (probeFailures >= threshold) {
                             reason = "ترافیک تونل قطع شد ($threshold پروب ناموفق)"
                         }
