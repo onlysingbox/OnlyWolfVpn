@@ -664,10 +664,10 @@ class WolfVpnService : VpnService() {
     ): Pair<Boolean, String> {
         psiphonConnected = false
         psiphonSocksPort = 0
-        @Volatile var lastDiag = ""
-        @Volatile var upstreamError = ""
-        @Volatile var connectedRegion = ""
-        @Volatile var availableRegions = ""
+        var lastDiag = ""
+        var upstreamError = ""
+        var connectedRegion = ""
+        var availableRegions = ""
         val entries = runCatching {
             assets.open("psiphon_server_entries.txt").bufferedReader().readText()
         }.getOrDefault("")
