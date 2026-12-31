@@ -422,6 +422,288 @@ fun HomeScreen(
 
         Spacer(Modifier.height(16.dp))
 
+        // Box 1/3: Xray — main page shows ONLY the checked/selected
+        // server; adding/selecting servers happens in Output tab.
+        val selectedProfile = profiles.firstOrNull { it.id == selectedId }
+        EngineFileBox(
+            palette, fa, title = "Xray",
+            fileName = selectedProfile?.let {
+                it.name + " (" + it.protocol.uppercase() + ")"
+            } ?: "",
+            selected = engine == "xray",
+            onClick = { onEngineChange("xray") },
+        )
+
+        Spacer(Modifier.height(10.dp))
+        // Boxes 2/3 + 3/3: OpenVPN and WireGuard uploaded files.
+        // Bounded height, internal scroll, safe bottom padding so
+        // nothing sits under the phone navigation keys.
+        val homePrefs = LocalContext.current.getSharedPreferences(
+            "settings", android.content.Context.MODE_PRIVATE)
+        EngineFileBox(
+            palette, fa, title = "OpenVPN",
+            fileName = homePrefs.getString("ovpn_name", "") ?: "",
+            selected = engine == "openvpn",
+            onClick = { onEngineChange("openvpn") },
+        )
+        Spacer(Modifier.height(8.dp))
+        EngineFileBox(
+            palette, fa, title = "WireGuard",
+            fileName = homePrefs.getString("wg_name", "") ?: "",
+            selected = engine == "wireguard",
+            onClick = { onEngineChange("wireguard") },
+        )
+        Spacer(Modifier.height(14.dp).navigationBarsPadding())
+    }
+}
+
+@Composable
+fun HomeScreen(
+    palette: Palette,
+    strings: Strings,
+    fa: Boolean,
+    state: ConnectionState,
+    profiles: List<Profile>,
+    selectedId: String?,
+    engine: String,
+    onEngineChange: (String) -> Unit,
+    inputMode: String,
+    onInputModeChange: (String) -> Unit,
+    onOpenSettings: () -> Unit,
+    onConnectClick: () -> Unit,
+    onAddClick: () -> Unit,
+    onSelect: (String) -> Unit,
+    onDelete: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var tunnelPingMs by remember { mutableStateOf<Long?>(null) }
+    var pinging by remember { mutableStateOf(false) }
+    var downRate by remember { mutableStateOf(0L) }
+    var upRate by remember { mutableStateOf(0L) }
+    var profilePings by remember { mutableStateOf<Map<String, Long?>>(emptyMap()) }
+    val connectedAtMs by WolfVpnService.connectedAtMsFlow.collectAsState()
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(state, connectedAtMs) {
+        while (state is ConnectionState.Connected && connectedAtMs > 0L) {
+            nowMs = System.currentTimeMillis()
+            delay(1_000)
+        }
+    }
+    var pingingProfiles by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pageDialog by remember { mutableStateOf<String?>(null) }
+
+    fun pingProfile(profile: Profile) {
+        if (profile.id in pingingProfiles) return
+        pingingProfiles = pingingProfiles + profile.id
+        scope.launch {
+            val ms = tcpPingMs(profile)
+            profilePings = profilePings + (profile.id to ms)
+            pingingProfiles = pingingProfiles - profile.id
+        }
+    }
+
+    LaunchedEffect(profiles.map { it.id }) {
+        profiles.filter { it.id !in profilePings }.forEach { pingProfile(it) }
+    }
+
+    fun pingTunnel() {
+        if (pinging) return
+        pinging = true
+        scope.launch {
+            tunnelPingMs = WolfVpnService.pingThroughTunnel()
+            pinging = false
+        }
+    }
+
+    LaunchedEffect(state) {
+        if (state is ConnectionState.Connected) pingTunnel()
+        if (state is ConnectionState.Idle) tunnelPingMs = null
+    }
+
+    // Live upload/download rates (same TrafficStats uid source as the
+    // notification; cores run under the app uid).
+    LaunchedEffect(state) {
+        if (state !is ConnectionState.Connected) {
+            downRate = 0L; upRate = 0L
+            return@LaunchedEffect
+        }
+        fun rx() = TrafficStats.getUidRxBytes(Process.myUid()).let { if (it < 0) 0L else it }
+        fun tx() = TrafficStats.getUidTxBytes(Process.myUid()).let { if (it < 0) 0L else it }
+        var lastRx = rx(); var lastTx = tx(); var lastMs = System.currentTimeMillis()
+        while (true) {
+            delay(2_000)
+            val now = System.currentTimeMillis()
+            val curRx = rx(); val curTx = tx()
+            val dt = (now - lastMs).coerceAtLeast(1L)
+            downRate = ((curRx - lastRx).coerceAtLeast(0L) * 1000L) / dt
+            upRate = ((curTx - lastTx).coerceAtLeast(0L) * 1000L) / dt
+            lastRx = curRx; lastTx = curTx; lastMs = now
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        // Header: logo top-left, title center.
+        Box(modifier = Modifier.fillMaxWidth().height(64.dp)) {
+            LogoImage(
+                modifier = Modifier
+                    .align(AbsoluteAlignment.TopLeft)
+                    .size(60.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .border(1.dp, Cyan.copy(alpha = 0.7f), RoundedCornerShape(14.dp)),
+            )
+            Text(
+                "OnlyWolfVPN",
+                color = palette.text,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
+
+        Spacer(Modifier.height(18.dp))
+
+        // Vertical oval selectors beside the connect circle.
+        // Left = active input (Aether / HTTP / SOCKS; values in Input tab,
+        // Aether protocol settings also there). Right = output engine
+        // (Xray / Psiphon / Tor only). Forced LTR.
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OvalSelector(
+                    palette = palette,
+                    options = listOf(
+                        OvalOption("aether", "⬢", "Aether"),
+                        OvalOption("http", "⇄", "HTTP"),
+                        OvalOption("socks", "⇥", "SOCKS"),
+                    ),
+                    selected = inputMode,
+                    enabled = !state.isBusy && !state.isUp,
+                    onSelect = onInputModeChange,
+                )
+                ConnectButton(state = state, fa = fa, onClick = onConnectClick)
+                OvalSelector(
+                    palette = palette,
+                    options = listOf(
+                        OvalOption("xray", "✕", "Xray"),
+                        OvalOption("psiphon", "Ψ", "Psiphon"),
+                        OvalOption("tor", "🧅", "Tor"),
+                        OvalOption("wireguard", "🛡", "WireGuard"),
+                        OvalOption("openvpn", "🔐", "OpenVPN"),
+                    ),
+                    selected = engine,
+                    enabled = !state.isBusy && !state.isUp,
+                    onSelect = onEngineChange,
+                )
+            }
+        }
+
+        if (state is ConnectionState.Connected && connectedAtMs > 0L) {
+            val totalSec = ((nowMs - connectedAtMs).coerceAtLeast(0L)) / 1000
+            val timerText = if (totalSec >= 3600) {
+                String.format("%d:%02d:%02d", totalSec / 3600, (totalSec % 3600) / 60, totalSec % 60)
+            } else {
+                String.format("%02d:%02d", totalSec / 60, totalSec % 60)
+            }
+            Text(
+                if (fa) "⏱ مدت اتصال: $timerText" else "⏱ Connected: $timerText",
+                color = Green,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Three small boxes: right = download, middle = tunnel ping,
+        // left = upload (forced LTR so positions stay as requested).
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StatBox(
+                    label = if (fa) "⬆ آپلود" else "⬆ Upload",
+                    value = "${formatRate(upRate)}/s",
+                    palette = palette,
+                )
+                StatBox(
+                    label = if (fa) "پینگ تونل" else "Tunnel ping",
+                    value = when {
+                        pinging -> "…"
+                        tunnelPingMs != null -> "${tunnelPingMs}ms"
+                        else -> "—"
+                    },
+                    palette = palette,
+                    valueColor = when {
+                        tunnelPingMs == null -> palette.subText
+                        tunnelPingMs!! < 200 -> Green
+                        tunnelPingMs!! < 600 -> Orange
+                        else -> Red
+                    },
+                    onClick = { pingTunnel() },
+                )
+                StatBox(
+                    label = if (fa) "⬇ دانلود" else "⬇ Download",
+                    value = "${formatRate(downRate)}/s",
+                    palette = palette,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        val engineActive = state is ConnectionState.StartingXray ||
+            state is ConnectionState.StartingPsiphon ||
+            state is ConnectionState.StartingTor ||
+            state is ConnectionState.StartingWireGuard ||
+            state is ConnectionState.StartingOpenVpn
+        val firstDone = engineActive || state is ConnectionState.StartingTun || state.isUp
+        val engineDone = state is ConnectionState.StartingTun || state.isUp
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            StageStatus(strings, when (inputMode) { "http" -> "HTTP"; "socks" -> "SOCKS"; else -> "Aether" },
+                state is ConnectionState.StartingAether ||
+                    state is ConnectionState.StartingProxy, firstDone)
+            StageStatus(strings, engine.replaceFirstChar { it.uppercase() },
+                engineActive, engineDone)
+            StageStatus(strings, "TUN", state is ConnectionState.StartingTun,
+                state is ConnectionState.Connected)
+        }
+        Text(
+            stateLabel(state, fa),
+            color = when {
+                state is ConnectionState.Connected -> Green
+                state is ConnectionState.KillSwitch || state is ConnectionState.Error -> Red
+                state.isBusy || state is ConnectionState.Recovering -> Orange
+                else -> palette.subText
+            },
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+        if (state is ConnectionState.Error) {
+            Text(state.message, color = Red, fontSize = 12.sp, textAlign = TextAlign.Center)
+        }
+        if (state is ConnectionState.KillSwitch) {
+            Text(
+                if (fa) "${state.reason} — اینترنت مستقیم وصل نشده؛ ترافیک بلاک است."
+                else "${state.reason} — direct internet is not connected; traffic is blocked.",
+                color = Red,
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center,
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        Spacer(Modifier.height(16.dp))
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -835,8 +1117,8 @@ fun EngineFileBox(
                 )
                 Text(
                     if (fileName.isNotBlank()) fileName
-                    else if (fa) "فایلی آپلود نشده؛ از تب خروجی آپلود کن"
-                    else "No file uploaded; upload in Output tab",
+                    else if (fa) "چیزی انتخاب نشده؛ از تب خروجی انتخاب/آپلود کن"
+                    else "Nothing selected; select/upload in Output tab",
                     color = if (fileName.isNotBlank()) Cyan else palette.subText,
                     fontSize = 12.sp,
                 )
