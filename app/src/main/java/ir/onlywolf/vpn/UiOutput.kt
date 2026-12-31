@@ -452,7 +452,7 @@ fun UploadConfigSection(palette: Palette, fa: Boolean, kind: String) {
         return list
     }
 
-    var configs by remember { mutableStateOf(load()) }
+    var configs by remember { mutableStateOf<List<UploadedConfig>>(load()) }
     var selectedId by remember {
         mutableStateOf(prefs.getString(selKey, null)
             ?: configs.firstOrNull()?.id)
