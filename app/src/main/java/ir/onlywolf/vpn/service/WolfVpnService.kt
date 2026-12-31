@@ -1827,19 +1827,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             }
             if (ovpnDns.isEmpty()) builder.addDnsServer("1.1.1.1")
             else ovpnDns.forEach { runCatching { builder.addDnsServer(it) } }
-            val prefs = getSharedPreferences("settings", MODE_PRIVATE)
-            val split = prefs.getBoolean("split_tunnel", false)
-            val splitApps = prefs.getStringSet("split_apps", emptySet())
-                ?.filter { it != packageName } ?: emptyList()
-            if (split && splitApps.isNotEmpty()) {
-                var added = 0
-                splitApps.forEach { pkg ->
-                    runCatching { builder.addAllowedApplication(pkg); added++ }
-                }
-                if (added == 0) runCatching { builder.addDisallowedApplication(packageName) }
-            } else {
-                runCatching { builder.addDisallowedApplication(packageName) }
-            }
+            applySplitTunnel(builder)
             val fd = builder.establish()
             tunFd = fd
             if (fd != null) {
@@ -1852,6 +1840,38 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             LogBus.log(LogSource.OPENVPN, "ساخت TUN OpenVPN ناموفق: ${e.message}")
             ParcelFileDescriptor.open(
                 java.io.File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
+        }
+    }
+
+    /**
+     * Split tunnel for EVERY output engine (Xray/Psiphon/Tor/
+     * WireGuard via startTun, OpenVPN via openTun): only selected
+     * apps enter the TUN, the rest use direct internet. Our own
+     * package is never allowed in (loop prevention for cores).
+     */
+    private fun applySplitTunnel(builder: Builder) {
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        val split = prefs.getBoolean("split_tunnel", false)
+        val splitApps = prefs.getStringSet("split_apps", emptySet())
+            ?.filter { it != packageName } ?: emptyList()
+        if (split && splitApps.isNotEmpty()) {
+            var added = 0
+            splitApps.forEach { pkg ->
+                runCatching { builder.addAllowedApplication(pkg); added++ }
+                    .onFailure {
+                        LogBus.log(LogSource.TUN,
+                            "split tunnel ($engine): $pkg اضافه نشد: ${it.message}")
+                    }
+            }
+            LogBus.log(LogSource.TUN,
+                "split tunnel ($engine): $added برنامه از VPN، بقیه مستقیم")
+            if (added == 0) runCatching {
+                builder.addDisallowedApplication(packageName)
+            }
+        } else {
+            if (split) LogBus.log(LogSource.TUN,
+                "split tunnel ($engine) روشن است ولی برنامه‌ای انتخاب نشده؛ همه از VPN")
+            runCatching { builder.addDisallowedApplication(packageName) }
         }
     }
 
@@ -1891,29 +1911,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             .addRoute("::", 0)
             .addDnsServer(MAPDNS_IPV4)
             .setBlocking(false)
-        // Split tunnel: if enabled with selected apps, ONLY those apps go
-        // through the VPN; everything else uses direct internet normally.
-        // Otherwise all apps go through, except our own package (loop
-        // prevention for the core processes under the app uid).
-        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
-        val split = prefs.getBoolean("split_tunnel", false)
-        val splitApps = prefs.getStringSet("split_apps", emptySet())
-            ?.filter { it != packageName } ?: emptyList()
-        if (split && splitApps.isNotEmpty()) {
-            var added = 0
-            splitApps.forEach { pkg ->
-                runCatching { builder.addAllowedApplication(pkg); added++ }
-                    .onFailure { LogBus.log(LogSource.TUN, "addAllowedApplication $pkg failed: $it") }
-            }
-            LogBus.log(LogSource.TUN, "split tunnel: $added app(s) via VPN, rest direct")
-            if (added == 0) {
-                runCatching { builder.addDisallowedApplication(packageName) }
-            }
-        } else {
-            if (split) LogBus.log(LogSource.TUN, "split tunnel on but no apps selected; all apps via VPN")
-            runCatching { builder.addDisallowedApplication(packageName) }
-                .onFailure { LogBus.log(LogSource.TUN, "addDisallowedApplication failed: $it") }
-        }
+        applySplitTunnel(builder)
 
         val fd = builder.establish() ?: return false
         tunFd = fd
