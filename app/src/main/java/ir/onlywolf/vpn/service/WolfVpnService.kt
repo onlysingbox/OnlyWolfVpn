@@ -384,17 +384,20 @@ class WolfVpnService : VpnService() {
         val sniPool = (userSnis + listOf(
             "consumer-masque.cloudflareclient.com",
             "www.cloudflare.com", "cloudflareaccess.com",
-            "warp.cloudflare.com")).distinct().take(8)
+            "warp.cloudflare.com", "chatgpt.com", "www.chatgpt.com",
+            "chat.openai.com", "speed.cloudflare.com",
+            "www.speedtest.net", "github.com", "chess.com",
+            "grok.com", "npmjs.com")).distinct().take(64)
         LogBus.log(LogSource.SYSTEM,
             "لیست SNI برای تست خودکار: ${sniPool.joinToString(", ")}")
         val protocols: List<Triple<String, Boolean, String>> =
             if (chosen == "auto") buildList {
-                sniPool.forEach { add(Triple("masque", false, it)) }
+                sniPool.take(12).forEach { add(Triple("masque", false, it)) }
                 add(Triple("gool", false, sni))
                 add(Triple("wg", false, sni))
                 add(Triple("gool-classic", false, sni))
             } else buildList {
-                if (chosen == "masque") sniPool.forEach {
+                if (chosen == "masque") sniPool.take(12).forEach {
                     add(Triple("masque", false, it))
                 } else {
                     add(Triple(chosen, false, sni))
@@ -839,6 +842,24 @@ class WolfVpnService : VpnService() {
         if (protocol == "masque" || protocol == "gool") {
             command += listOf("--masque-sni", sni)
             if (effTransport == "h2") command += "--h2"
+            // HTTP/3 initiator (White Aether opener): STUN / QUIC v2
+            // packet before the handshake so DPI sees a call-like UDP
+            // flow. auto = both (Aether default).
+            val opener = getSharedPreferences("settings", MODE_PRIVATE)
+                .getString("aether_opener", "auto") ?: "auto"
+            if (effTransport == "h3" && opener in
+                listOf("auto", "stun", "quic-v2", "off")) {
+                command += listOf("--opener", opener)
+            }
+        }
+        if (protocol == "gool") {
+            // NAT64: Gool dials its WireGuard hop from inside MASQUE
+            // through a public NAT64; exit country follows NAT64.
+            val nat64 = getSharedPreferences("settings", MODE_PRIVATE)
+                .getString("aether_nat64", "auto") ?: "auto"
+            if (nat64 in listOf("auto", "off", "US", "GB", "NL", "FI")) {
+                command += listOf("--nat64", nat64)
+            }
         }
         // Manual / found endpoint (Find Best Endpoint in Settings):
         // --peer for MASQUE (and Gool outer hop), --wg-peer for

@@ -138,6 +138,8 @@ private fun WolfApp() {
     var aetherSni by remember { mutableStateOf(prefs.getString("aether_sni", "") ?: "") }
     var aetherTransport by remember { mutableStateOf(prefs.getString("aether_transport", "h3") ?: "h3") }
     var aetherFragment by remember { mutableStateOf(prefs.getBoolean("aether_fragment", true)) }
+    var aetherOpener by remember { mutableStateOf(prefs.getString("aether_opener", "auto") ?: "auto") }
+    var aetherNat64 by remember { mutableStateOf(prefs.getString("aether_nat64", "auto") ?: "auto") }
     var engine by remember {
         // Output is only Xray/Psiphon/Tor; migrate old aether/proxy engines.
         val saved = prefs.getString("engine", "xray") ?: "xray"
@@ -359,6 +361,16 @@ private fun WolfApp() {
                                 onSniChange = {
                                     aetherSni = it
                                     prefs.edit().putString("aether_sni", it.trim()).apply()
+                                },
+                                aetherOpener = aetherOpener,
+                                onOpenerChange = {
+                                    aetherOpener = it
+                                    prefs.edit().putString("aether_opener", it).apply()
+                                },
+                                aetherNat64 = aetherNat64,
+                                onNat64Change = {
+                                    aetherNat64 = it
+                                    prefs.edit().putString("aether_nat64", it).apply()
                                 },
                                 aetherTransport = aetherTransport,
                                 onTransportChange = {

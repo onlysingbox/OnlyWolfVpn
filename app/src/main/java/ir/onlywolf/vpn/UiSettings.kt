@@ -121,6 +121,10 @@ fun SettingsScreen(
     onFallbackChange: (Boolean) -> Unit,
     aetherSni: String,
     onSniChange: (String) -> Unit,
+    aetherOpener: String,
+    onOpenerChange: (String) -> Unit,
+    aetherNat64: String,
+    onNat64Change: (String) -> Unit,
     aetherTransport: String,
     onTransportChange: (String) -> Unit,
     aetherFragment: Boolean,
@@ -479,6 +483,40 @@ fun SettingsScreen(
                     fontSize = 12.sp,
                     modifier = Modifier.padding(top = 6.dp),
                 )
+            }
+        }
+        }
+
+        if (section == "input") {
+        SettingsCard(palette) {
+            Column {
+                Text(if (fa) "شروع‌کننده HTTP/3 (Opener)" else "HTTP/3 initiator (Opener)",
+                    color = palette.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text(if (fa) "قبل از دست‌دهی H3 یک بسته STUN یا QUIC v2 می‌فرستد تا فیلتر، جریان UDP را مثل تماس ببیند و قطع نکند. خودکار = هر دو"
+                     else "Sends a STUN or QUIC v2 packet before the H3 handshake so DPI sees a call-like UDP flow. Auto = both",
+                    color = palette.subText, fontSize = 12.sp)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip(palette, if (fa) "خودکار" else "Auto", aetherOpener == "auto") { onOpenerChange("auto") }
+                    ChoiceChip(palette, "STUN", aetherOpener == "stun") { onOpenerChange("stun") }
+                    ChoiceChip(palette, "QUIC v2", aetherOpener == "quic-v2") { onOpenerChange("quic-v2") }
+                    ChoiceChip(palette, if (fa) "خاموش" else "Off", aetherOpener == "off") { onOpenerChange("off") }
+                }
+                Spacer(Modifier.height(14.dp))
+                Text("NAT64 (Gool)", color = palette.text, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold)
+                Text(if (fa) "در Gool، هاپ WireGuard از داخل MASQUE و از راه NAT64 عمومی وصل می‌شود؛ کشور خروجی همان کشور NAT64 می‌شود"
+                     else "In Gool, the WireGuard hop is dialled inside MASQUE via a public NAT64; exit country follows the NAT64",
+                    color = palette.subText, fontSize = 12.sp)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip(palette, if (fa) "خودکار" else "Auto", aetherNat64 == "auto") { onNat64Change("auto") }
+                    ChoiceChip(palette, "US 🇺🇸", aetherNat64 == "US") { onNat64Change("US") }
+                    ChoiceChip(palette, "GB", aetherNat64 == "GB") { onNat64Change("GB") }
+                    ChoiceChip(palette, "NL", aetherNat64 == "NL") { onNat64Change("NL") }
+                    ChoiceChip(palette, "FI", aetherNat64 == "FI") { onNat64Change("FI") }
+                    ChoiceChip(palette, if (fa) "خاموش" else "Off", aetherNat64 == "off") { onNat64Change("off") }
+                }
             }
         }
         }
