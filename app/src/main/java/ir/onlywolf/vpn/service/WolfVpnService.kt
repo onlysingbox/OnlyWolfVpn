@@ -471,8 +471,8 @@ class WolfVpnService : VpnService() {
                     // whole attempt through it. Plain guards via
                     // the proxy exit first, then obfs4, then meek.
                     (listOf(
-                        chosen to torRegion, "none" to torRegion,
-                        "obfs4" to torRegion, "meek" to "",
+                        "meek" to "", chosen to torRegion,
+                        "obfs4" to torRegion, "none" to torRegion,
                         "none" to "",
                     )).distinct().filter { it.first != "snowflake" }
                 } else {
@@ -1071,7 +1071,7 @@ class WolfVpnService : VpnService() {
         val dir = File(filesDir, "psiphon").apply { mkdirs() }
         val config = org.json.JSONObject()
             .put("PropagationChannelId", "FFFFFFFFFFFFFFFF")
-            .put("SponsorId", "1111111111111111")
+            .put("SponsorId", "FFFFFFFFFFFFFFFF")
             .put("ClientVersion", "1")
             .put("DataRootDirectory", dir.absolutePath)
             .put("ServerEntrySignaturePublicKey",
@@ -1114,10 +1114,11 @@ class WolfVpnService : VpnService() {
             // them makes Psiphon servers stall/fail. TCP protocols
             // only (same list CluvexStudio Aether uses chained).
             config.put("LimitTunnelProtocols", org.json.JSONArray(listOf(
-                "SSH", "OSSH", "TLS-OSSH",
-                "UNFRONTED-MEEK-OSSH", "UNFRONTED-MEEK-HTTPS-OSSH",
-                "UNFRONTED-MEEK-SESSION-TICKET-OSSH",
                 "FRONTED-MEEK-OSSH", "FRONTED-MEEK-HTTP-OSSH",
+                "UNFRONTED-MEEK-HTTPS-OSSH",
+                "UNFRONTED-MEEK-SESSION-TICKET-OSSH",
+                "UNFRONTED-MEEK-OSSH",
+                "SSH", "OSSH", "TLS-OSSH",
             )))
             config.put("DisableTactics", true)
             LogBus.log(LogSource.PSIPHON,

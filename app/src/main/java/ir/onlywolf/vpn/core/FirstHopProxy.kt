@@ -455,6 +455,7 @@ class ProxyBridge(
     // with simultaneous CONNECTs makes its servers stall. Bound the
     // number of upstream dials in flight; extra clients queue here.
     private val dialGate = java.util.concurrent.Semaphore(12)
+    private val dialLogCount = java.util.concurrent.atomic.AtomicInteger(0)
 
     fun start(): Boolean {
         return try {
@@ -550,6 +551,8 @@ class ProxyBridge(
                 out.write(byteArrayOf(5, 5, 0, 1, 0, 0, 0, 0, 0, 0)); out.flush()
                 return
             }
+            if (dialLogCount.incrementAndGet() <= 20)
+                log("پل پروکسی: اتصال خروجی به $host:$port از داخل هاپ اول برقرار شد")
             out.write(byteArrayOf(5, 0, 0, 1, 127, 0, 0, 1,
                 (FirstHopProxy.BRIDGE_PORT shr 8).toByte(),
                 FirstHopProxy.BRIDGE_PORT.toByte())); out.flush()
