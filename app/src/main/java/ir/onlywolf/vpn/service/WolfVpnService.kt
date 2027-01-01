@@ -594,17 +594,23 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         // it into the field automatically, then connect with it.
         // Manual endpoint search worked for him; Auto previously
         // burned 6x45s balanced scans with no pinned endpoint.
-        if (chosen == "auto") {
+        // On Connect (UAC-style): quick endpoint search FIRST,
+        // MASQUE or WireGuard depending on the chosen protocol,
+        // auto-filled into its field, then connect with it.
+        if (prefs.getBoolean("aether_endpoint_auto", true)) {
+            val scanProtocol = when (chosen) {
+                "wg", "gool-classic" -> "wg"
+                else -> "masque" // auto, masque, gool outer hop
+            }
             LogBus.log(LogSource.SYSTEM,
-                "خودکار: اول جستجوی سریع بهترین اندپوینت برای این شبکه…")
-            // Quick scan only: the old full scan (turbo+balanced,
-            // transport=auto) burned up to 90s before connecting and
-            // then the attempts repeated the same scans.
-            runCatching { scanEndpointOnce("masque", quick = true) }
-            foundPeer = prefs.getString("aether_peer_masque", "") ?: ""
+                "کانکت: اول جستجوی سریع بهترین اندپوینت ${protocolName(scanProtocol)} برای این شبکه…")
+            runCatching { scanEndpointOnce(scanProtocol, quick = true) }
+            foundPeer = prefs.getString(
+                if (scanProtocol == "wg") "aether_peer_wg" else "aether_peer_masque",
+                "") ?: ""
             LogBus.log(LogSource.SYSTEM,
                 if (foundPeer.isNotBlank())
-                    "اندپوینت پیدا و خودکار در فیلد گذاشته شد: $foundPeer — حالا اتصال با همان"
+                    "اندپوینت ${protocolName(scanProtocol)} پیدا و خودکار در فیلد گذاشته شد: $foundPeer — حالا اتصال با همان"
                 else
                     "اندپوینت سریع پیدا نشد؛ اتصال با تلاش‌های خودکار ادامه پیدا می‌کند")
         }
@@ -687,8 +693,10 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // Fresh scans + aggressive noize + DNS/NTP ports
                     // Aether's own scan does not try. No pinned dead
                     // endpoint, no 180s waits.
+                    // First attempt uses the endpoint just found
+                    // on Connect; later attempts fresh-scan.
                     add(Attempt("wg", sni, "none", "balanced", 75_000,
-                        freshPeer = true, noize = "aggressive"))
+                        freshPeer = foundPeer.isBlank(), noize = "aggressive"))
                     add(Attempt("wg", sni, "none", "thorough", 90_000,
                         freshPeer = true, noize = "aggressive"))
                     add(Attempt("wg", sni, "none", "balanced", 45_000,
@@ -1542,7 +1550,11 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     val noize: String?, val peer: String?,
                     val timeoutMs: Long,
                 )
-                val stages = if (protocol == "wg") listOf(
+                val stages = if (quick && protocol == "wg") listOf(
+                    Stage("اسکن سریع balanced", "balanced", "balanced", null, 35_000),
+                ) else if (quick) listOf(
+                    Stage("اسکن turbo سریع", "turbo", null, null, 25_000),
+                ) else if (protocol == "wg") listOf(
                     Stage("اسکن balanced + نویز balanced", "balanced", "balanced", null, 60_000),
                     Stage("اسکن thorough + نویز balanced", "thorough", "balanced", null, 90_000),
                     Stage("پورت 443 روی 162.159.192.1", "balanced", "balanced", "162.159.192.1:443", 20_000),
