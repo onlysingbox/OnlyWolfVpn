@@ -579,11 +579,15 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             val forceFragment: Boolean = false,
             val nat64: String? = null,
         )
+        var foundPeer = ""
         fun masqueAttempts(tr: String, count: Int, timeout: Long,
             scanMode: String = "balanced") =
             sniPool.take(count).map {
                 Attempt("masque", it, tr, scanMode, timeout,
-                    freshPeer = tr == "h2", forceFragment = tr == "h2")
+                    // H2 normally fresh-scans, but in Auto the peer
+                    // just found for THIS network must be reused.
+                    freshPeer = tr == "h2" && foundPeer.isBlank(),
+                    forceFragment = tr == "h2")
             }
         // Auto / Full Auto (Omid, UAC-style): on Connect, FIRST
         // quickly search the best endpoint for this network, save
@@ -593,8 +597,11 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         if (chosen == "auto") {
             LogBus.log(LogSource.SYSTEM,
                 "خودکار: اول جستجوی سریع بهترین اندپوینت برای این شبکه…")
-            runCatching { scanEndpointOnce("masque") }
-            val foundPeer = prefs.getString("aether_peer_masque", "") ?: ""
+            // Quick scan only: the old full scan (turbo+balanced,
+            // transport=auto) burned up to 90s before connecting and
+            // then the attempts repeated the same scans.
+            runCatching { scanEndpointOnce("masque", quick = true) }
+            foundPeer = prefs.getString("aether_peer_masque", "") ?: ""
             LogBus.log(LogSource.SYSTEM,
                 if (foundPeer.isNotBlank())
                     "اندپوینت پیدا و خودکار در فیلد گذاشته شد: $foundPeer — حالا اتصال با همان"
@@ -1494,11 +1501,16 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         }
     }
 
-    private suspend fun scanEndpointOnce(protocol: String, phase: String? = null): Boolean {
+    private suspend fun scanEndpointOnce(
+        protocol: String, phase: String? = null, quick: Boolean = false,
+    ): Boolean {
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         val scan = if (protocol == "wg") "thorough" else "ironclad"
         val sni = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "").firstOrNull() ?: "chatgpt.com"
-        val transport = prefs.getString("aether_transport", "auto")
+        // Quick (Auto-on-connect) scan is explicit MASQUE H3 like
+        // Fast mode; transport=auto left Aether on its default with
+        // no opener, unlike the manual modes that connect.
+        val transport = if (quick) "h3" else prefs.getString("aether_transport", "auto")
             ?.takeIf { it in listOf("auto", "h2", "h3", "none") } ?: "auto"
         val fragment = prefs.getBoolean("aether_fragment", false)
         _endpointScan.value = EndpointScanState(
