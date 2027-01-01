@@ -203,21 +203,18 @@ object FirstHopProxy {
         } else ""
         out.write(
             ("CONNECT $authority HTTP/1.1\r\nHost: $authority\r\n" +
-                "Proxy-Connection: keep-alive\r\n$auth\r\n")
+                "Proxy-Connection: keep-alive\r\nUser-Agent: OnlyWolfVpn\r\n$auth\r\n")
                 .toByteArray(Charsets.US_ASCII))
         out.flush()
         // Read headers byte-wise until CRLFCRLF; body bytes after that
         // belong to the tunnel and must not be consumed.
         val head = ByteArrayOutputStream()
-        var matched = 0
-        val terminator = "\r\n\r\n".toByteArray(Charsets.US_ASCII)
         while (head.size() < 16_384) {
             val b = inp.read()
             if (b < 0) break
             head.write(b)
-            matched = if (b.toByte() == terminator[matched]) matched + 1
-                else if (b.toByte() == terminator[0]) 1 else 0
-            if (matched == terminator.size) break
+            val t = head.toString(Charsets.US_ASCII.name())
+            if (t.endsWith("\r\n\r\n") || t.endsWith("\n\n")) break
         }
         val text = head.toString(Charsets.US_ASCII.name())
         val statusLine = text.lineSequence().firstOrNull()?.trim().orEmpty()
@@ -408,9 +405,10 @@ object FirstHopProxy {
      */
     fun probe(proxy: ProxySettings, log: (String) -> Unit): String? {
         val targets = listOf(
+            "www.cloudflare.com" to 443,
             "www.google.com" to 443,
             "one.one.one.one" to 443,
-            "1.1.1.1" to 443,
+            "chatgpt.com" to 443,
         )
         val errors = mutableListOf<String>()
         for ((host, port) in targets) {
@@ -423,23 +421,19 @@ object FirstHopProxy {
                         .createSocket(raw, host, port, false) as SSLSocket
                     tls.soTimeout = 10_000
                     tls.startHandshake()
-                    tls.outputStream.write(
-                        "GET /generate_204 HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n"
-                            .toByteArray(Charsets.US_ASCII))
-                    tls.outputStream.flush()
-                    val line = tls.inputStream.bufferedReader().readLine()
-                        ?: throw ProxyException("پروکسی وصل شد ولی ترافیک واقعی از آن رد نشد")
-                    log("تست پروکسی اول موفق: $host:$port از داخل ${proxy.describe()} " +
-                        "(${System.currentTimeMillis() - started}ms) $line")
+                    log("تست پروکسی اول موفق: TLS به $host:$port از داخل ${proxy.describe()} " +
+                        "(${System.currentTimeMillis() - started}ms)")
                 }
                 return null
             } catch (e: Exception) {
                 errors += "$host:$port ← ${e.message}"
                 log("تست پروکسی اول ناموفق برای $host:$port: ${e.message}")
-                // TCP/auth/TLS failures will repeat for every target;
-                // only keep trying when the proxy refused a target.
+                // Only proxy-level failures repeat for every target:
+                // TCP to the proxy itself, or auth rejection. A target
+                // refusing/blocking must not fail a working proxy.
                 val m = e.message.orEmpty()
-                if (!m.contains("رد کرد") && !m.contains("در دسترس نیست")) break
+                if (m.contains("TCP به پروکسی") || m.contains("407") ||
+                    m.contains("قبول نکرد")) break
             }
         }
         return errors.joinToString("\n")

@@ -541,8 +541,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         // Front them with the TCP/DNS bridge (DNS-over-TCP, other
         // UDP dropped so apps fall back to TCP). Restarted on every
         // recovery too, since stopEngines() stops it while TUN is held.
-        val tcpOnly = engine == "psiphon" || engine == "tor" ||
-            (proxy != null && !(proxy.type == "socks5" && proxy.socksVersion == "5"))
+        val tcpOnly = engine == "psiphon" || engine == "tor"
         var tunPort = finalSocksPort
         if (tcpOnly) {
             tcpOnlyBridge?.stop()
@@ -616,12 +615,23 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             if (chosen == "wg" || chosen == "gool-classic") "wg" else "masque"
         var autoPeer: String? = null
         if (prefs.getBoolean("aether_endpoint_auto", true)) {
-            LogBus.log(LogSource.SYSTEM,
-                "اندپوینت خودکار: مثل دکمه دستی بهترین ${protocolName(autoScanProtocol)} اسکن می‌شود…")
-            if (scanEndpointOnce(autoScanProtocol)) {
-                autoPeer = validPeer(prefs.getString(
-                    if (autoScanProtocol == "wg") "aether_peer_wg"
-                    else "aether_peer_masque", "") ?: "")
+            // Both fields, sequentially: protocol needed for this
+            // connect first, then the other (Omid: only MASQUE was
+            // found, WireGuard never). Quick bounded stages.
+            val otherProtocol = if (autoScanProtocol == "wg") "masque" else "wg"
+            for (proto in listOf(autoScanProtocol, otherProtocol)) {
+                LogBus.log(LogSource.SYSTEM,
+                    "اندپوینت خودکار: مثل دکمه دستی بهترین ${protocolName(proto)} اسکن می‌شود…")
+                val ok = scanEndpointOnce(proto, quick = true)
+                val foundPeer = if (ok) validPeer(prefs.getString(
+                    if (proto == "wg") "aether_peer_wg"
+                    else "aether_peer_masque", "") ?: "") else null
+                LogBus.log(LogSource.SYSTEM,
+                    if (foundPeer != null)
+                        "✅ اندپوینت ${protocolName(proto)} پیدا شد و در فیلدش گذاشته شد: $foundPeer"
+                    else
+                        "اندپوینت ${protocolName(proto)} پیدا نشد")
+                if (proto == autoScanProtocol) autoPeer = foundPeer
             }
             LogBus.log(LogSource.SYSTEM,
                 if (autoPeer != null)
@@ -1594,18 +1604,21 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     val timeoutMs: Long,
                 )
                 val stages = if (quick && protocol == "wg") listOf(
-                    Stage("اسکن سریع aggressive", "balanced", "aggressive", null, 40_000),
                     Stage("اندپوینت ثابت‌شده 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 15_000),
+                    Stage("اسکن سریع aggressive", "balanced", "aggressive", null, 35_000),
+                    Stage("اسکن سریع balanced", "balanced", "balanced", null, 30_000),
                 ) else if (quick) listOf(
                     Stage("اسکن turbo سریع", "turbo", null, null, 20_000),
                     Stage("اسکن balanced", "balanced", null, null, 35_000),
                 ) else if (protocol == "wg") listOf(
-                    Stage("اسکن balanced + نویز aggressive", "balanced", "aggressive", null, 45_000),
                     Stage("اندپوینت ثابت‌شده 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 15_000),
-                    Stage("پورت 4500 روی 188.114.97.1", "balanced", "aggressive", "188.114.97.1:4500", 15_000),
-                    Stage("پورت 443 روی 162.159.198.1", "balanced", "aggressive", "162.159.198.1:443", 15_000),
-                    Stage("پورت 53 روی 188.114.98.1", "balanced", "aggressive", "188.114.98.1:53", 15_000),
-                    Stage("اسکن thorough + نویز aggressive", "thorough", "aggressive", null, 60_000),
+                    Stage("اسکن balanced + نویز aggressive", "balanced", "aggressive", null, 40_000),
+                    Stage("اسکن balanced + نویز balanced", "balanced", "balanced", null, 40_000),
+                    Stage("پورت 443 روی 162.159.198.1", "balanced", "aggressive", "162.159.198.1:443", 12_000),
+                    Stage("پورت 53 روی 188.114.98.1", "balanced", "aggressive", "188.114.98.1:53", 12_000),
+                    Stage("پورت 123 روی 188.114.99.1", "balanced", "aggressive", "188.114.99.1:123", 12_000),
+                    Stage("پورت 2408 روی 162.159.199.1", "balanced", "aggressive", "162.159.199.1:2408", 12_000),
+                    Stage("اسکن thorough + نویز aggressive", "thorough", "aggressive", null, 50_000),
                 ) else listOf(
                     Stage("اسکن turbo سریع", "turbo", null, null, 20_000),
                     Stage("اسکن balanced", "balanced", null, null, 40_000),
@@ -1655,7 +1668,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                         )
                         if (validated != null) { found = validated; break }
                         val ms = if ((System.currentTimeMillis() - stageStart) % 4_000 < 600)
-                            SocksProbe.probe(SCAN_SOCKS_PORT, timeoutMs = 1_500) else null
+                            SocksProbe.probe(SCAN_SOCKS_PORT, timeoutMs = 800) else null
                         if (ms != null) {
                             found = parseEndpoint(protocol, stageBaseline) ?: stage.peer
                             if (found == null) {
