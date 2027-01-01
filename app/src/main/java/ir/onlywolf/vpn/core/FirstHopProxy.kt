@@ -450,6 +450,10 @@ class ProxyBridge(
     private val pool = Executors.newCachedThreadPool { r ->
         Thread(r, "proxy-bridge").apply { isDaemon = true }
     }
+    // Psiphon/Tor open many parallel dials; flooding one HTTP proxy
+    // with simultaneous CONNECTs makes its servers stall. Bound the
+    // number of upstream dials in flight; extra clients queue here.
+    private val dialGate = java.util.concurrent.Semaphore(12)
 
     fun start(): Boolean {
         return try {
@@ -538,7 +542,12 @@ class ProxyBridge(
                 return
             }
             upstream = try {
-                FirstHopProxy.connectVia(proxy, host, port)
+                dialGate.acquire()
+                try {
+                    FirstHopProxy.connectVia(proxy, host, port)
+                } finally {
+                    dialGate.release()
+                }
             } catch (e: FirstHopProxy.ProxyException) {
                 log("پل پروکسی: اتصال به $host:$port ناموفق: ${e.message}")
                 out.write(byteArrayOf(5, 5, 0, 1, 0, 0, 0, 0, 0, 0)); out.flush()

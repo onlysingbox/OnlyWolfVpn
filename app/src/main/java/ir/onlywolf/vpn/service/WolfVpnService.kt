@@ -476,11 +476,23 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 // Bridge fallback, then drop the exit-country pin:
                 // a chosen country with no reachable exit stalls the
                 // circuit even when guards connect.
-                val attempts = (listOf(
-                    chosen to torRegion, "obfs4" to torRegion,
-                    "snowflake" to torRegion, "meek" to "",
-                    "none" to "",
-                )).distinct()
+                val attempts = if (proxy != null) {
+                    // HTTP/HTTPS/SOCKS first hop is TCP-only:
+                    // Snowflake needs UDP/STUN and only burns the
+                    // whole attempt through it. Plain guards via
+                    // the proxy exit first, then obfs4, then meek.
+                    (listOf(
+                        chosen to torRegion, "none" to torRegion,
+                        "obfs4" to torRegion, "meek" to "",
+                        "none" to "",
+                    )).distinct().filter { it.first != "snowflake" }
+                } else {
+                    (listOf(
+                        chosen to torRegion, "obfs4" to torRegion,
+                        "snowflake" to torRegion, "meek" to "",
+                        "none" to "",
+                    )).distinct()
+                }
                 var torOk = false
                 for ((i, attempt) in attempts.withIndex()) {
                     val (bridge, region) = attempt
@@ -891,7 +903,9 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 (if (region.isBlank()) "سریع‌ترین" else region) +
                 " — کشور عوض نمی‌شود؛ همان کشور با سرورهای تازه تکرار می‌شود")
         val reasons = mutableListOf<String>()
-        val timeouts = listOf(240_000L, 240_000L, 300_000L)
+        val viaProxy = upstreamUrl?.contains(":${FirstHopProxy.BRIDGE_PORT}") == true
+        val timeouts = if (viaProxy) listOf(120_000L, 120_000L, 180_000L)
+            else listOf(240_000L, 240_000L, 300_000L)
         for ((i, timeoutMs) in timeouts.withIndex()) {
             LogBus.log(LogSource.PSIPHON,
                 "تلاش سایفون ${i + 1}/${timeouts.size}: کشور=" +
@@ -958,8 +972,13 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             // 32 parallel workers through one MASQUE hop overload it;
             // 16 is plenty. Pool of 3 tunnels: if one DE server dies,
             // traffic multiplexes over the others without a drop.
-            .put("ConnectionWorkerPoolSize", 16)
-            .put("TunnelPoolSize", 3)
+            // Through an HTTP/proxy first hop, 16 workers x 3
+            // tunnels flood it with CONNECTs and servers stall;
+            // fewer parallel dials connect far better there.
+            .put("ConnectionWorkerPoolSize",
+                if (upstreamUrl?.contains(":${FirstHopProxy.BRIDGE_PORT}") == true) 8 else 16)
+            .put("TunnelPoolSize",
+                if (upstreamUrl?.contains(":${FirstHopProxy.BRIDGE_PORT}") == true) 2 else 3)
             // Explicit SSH keepalive (1-2 min) so idle NAT/MASQUE
             // mappings are refreshed before they expire.
             .put("DisablePeriodicSshKeepAlive", false)
@@ -972,7 +991,20 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         }
         if (!upstreamUrl.isNullOrBlank()) {
             config.put("UpstreamProxyUrl", upstreamUrl)
-            LogBus.log(LogSource.PSIPHON, "سایفون از داخل هاپ اول وصل می‌شود: $upstreamUrl")
+            // Chained through a proxy (HTTP/Aether SOCKS5): QUIC
+            // tunnel protocols are UDP and cannot cross it; trying
+            // them makes Psiphon servers stall/fail. TCP protocols
+            // only (same list CluvexStudio Aether uses chained).
+            config.put("LimitTunnelProtocols", org.json.JSONArray(listOf(
+                "SSH", "OSSH", "TLS-OSSH",
+                "UNFRONTED-MEEK-OSSH", "UNFRONTED-MEEK-HTTPS-OSSH",
+                "UNFRONTED-MEEK-SESSION-TICKET-OSSH", "SHADOWSOCKS-OSSH",
+                "FRONTED-MEEK-OSSH", "FRONTED-MEEK-CDN-OSSH",
+                "FRONTED-MEEK-HTTP-OSSH", "FRONTED-MEEK-CDN-HTTP-OSSH",
+            )))
+            config.put("DisableTactics", true)
+            LogBus.log(LogSource.PSIPHON,
+                "سایفون از داخل هاپ اول وصل می‌شود: $upstreamUrl (فقط پروتکل‌های TCP، بدون QUIC)")
         }
         val host = object : ca.psiphon.PsiphonTunnel.HostService {
             override fun getContext(): android.content.Context = this@WolfVpnService
@@ -1180,7 +1212,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 // through it stall bootstrap.
                 "ClientUseIPv4 1\n" +
                 "ClientUseIPv6 0\n" +
-                "CircuitBuildTimeout 60\n" +
+                "CircuitBuildTimeout ${if (proxy != null) 30 else 60}\n" +
                 "LearnCircuitBuildTimeout 0\n" +
                 "Log notice stdout\n" +
                 upstream
