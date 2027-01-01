@@ -80,7 +80,12 @@ object OpenVpnConfig {
             }
         }
         out.add("http-proxy 127.0.0.1 $httpProxyPort")
-        out.add("proto tcp-client")
+        // Only one proto line: a duplicate at the end can make
+        // OpenVPN3 reject the profile.
+        if (out.none { it.trim().lowercase().startsWith("proto ") }) {
+            out.add("proto tcp-client")
+        }
+        out.add("connect-retry 5 30")
         if (user.isNotBlank()) {
             out.add("<auth-user-pass>")
             out.add(user)

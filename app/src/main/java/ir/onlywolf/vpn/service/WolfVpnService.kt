@@ -1845,11 +1845,12 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
     override fun updateStateThread(state: com.tim.basevpn.state.ConnectionState) {
         LogBus.log(LogSource.OPENVPN, "وضعیت OpenVPN: $state")
         val name = state.toString().uppercase()
-        if (name.contains("CONNECTED")) openVpnConnected = true
+        // DISCONNECTED contains "CONNECTED": check failure first.
         if (name.contains("DISCONNECTED") || name.contains("FAILED")) {
             if (!openVpnConnected) openVpnFailed = true
             openVpnConnected = false
         }
+        else if (name.contains("CONNECTED")) openVpnConnected = true
     }
 
     override fun openTun(): ParcelFileDescriptor {
