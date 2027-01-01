@@ -446,6 +446,7 @@ class ProxyBridge(
     private val log: (String) -> Unit,
 ) {
     @Volatile private var running = false
+    val isRunning: Boolean get() = running && server?.isClosed == false
     private var server: ServerSocket? = null
     private val pool = Executors.newCachedThreadPool { r ->
         Thread(r, "proxy-bridge").apply { isDaemon = true }

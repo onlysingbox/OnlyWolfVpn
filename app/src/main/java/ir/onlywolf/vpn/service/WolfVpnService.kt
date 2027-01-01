@@ -135,6 +135,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         }
         when (intent.action) {
             ACTION_CONNECT -> {
+                sessionEndpoint = null; sessionEndpointProtocol = null
                 val outbound = intent.getStringExtra(EXTRA_OUTBOUND_JSON) ?: ""
                 getSharedPreferences("settings", MODE_PRIVATE).edit()
                     .putBoolean("want_connected", true)
@@ -189,6 +190,11 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
     @Volatile private var psiphonConnected = false
     @Volatile private var psiphonSocksPort = 0
     private var firstHopProxy: ProxySettings? = null
+    // Endpoint found for THIS connection session: once found and
+    // connected, never search again until manual disconnect +
+    // reconnect (recovery reuses it).
+    @Volatile private var sessionEndpoint: String? = null
+    @Volatile private var sessionEndpointProtocol: String? = null
     @Volatile private var lastUpstreamUrl: String? = null
     private var proxyBridge: ProxyBridge? = null
     private var tcpOnlyBridge: TcpOnlySocksBridge? = null
@@ -632,12 +638,23 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             // minute before connecting (Omid 2027-01-01: once an
             // endpoint is found and connected, stop searching).
             // The manual buttons still scan either field on demand.
-            LogBus.log(LogSource.SYSTEM,
-                "اندپوینت خودکار: مثل دکمه دستی بهترین ${protocolName(autoScanProtocol)} اسکن می‌شود…")
-            val ok = scanEndpointOnce(autoScanProtocol, quick = true)
-            autoPeer = if (ok) validPeer(prefs.getString(
-                if (autoScanProtocol == "wg") "aether_peer_wg"
-                else "aether_peer_masque", "") ?: "") else null
+            if (sessionEndpoint != null &&
+                sessionEndpointProtocol == autoScanProtocol) {
+                autoPeer = sessionEndpoint
+                LogBus.log(LogSource.SYSTEM,
+                    "اندپوینت این اتصال قبلاً پیدا شده: $autoPeer؛ جستجوی تکراری انجام نمی‌شود تا قطع و وصل دستی")
+            } else {
+                LogBus.log(LogSource.SYSTEM,
+                    "اندپوینت خودکار: مثل دکمه دستی بهترین ${protocolName(autoScanProtocol)} اسکن می‌شود…")
+                val ok = scanEndpointOnce(autoScanProtocol, quick = true)
+                autoPeer = if (ok) validPeer(prefs.getString(
+                    if (autoScanProtocol == "wg") "aether_peer_wg"
+                    else "aether_peer_masque", "") ?: "") else null
+                if (autoPeer != null) {
+                    sessionEndpoint = autoPeer
+                    sessionEndpointProtocol = autoScanProtocol
+                }
+            }
             LogBus.log(LogSource.SYSTEM,
                 if (autoPeer != null)
                     "✅ اندپوینت ${protocolName(autoScanProtocol)} پیدا شد و در فیلدش گذاشته شد: $autoPeer؛ جستجو متوقف شد و اتصال شروع می‌شود"
@@ -848,6 +865,12 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                         "Aether با پروتکل ${protocolName(protocol)} وصل شد" +
                             " و پایدار است (${stableMs}ms)")
                     saveBestEndpoint(protocol)
+                    sessionEndpoint = validPeer(prefs.getString(
+                        if (protocol == "wg" || protocol == "gool-classic")
+                            "aether_peer_wg" else "aether_peer_masque", "") ?: "")
+                        ?: sessionEndpoint
+                    sessionEndpointProtocol =
+                        if (protocol == "wg" || protocol == "gool-classic") "wg" else "masque"
                     if (protocol == "masque") {
                         // Remember the winner WITHOUT overwriting the
                         // user's own SNI pick in the UI.
@@ -2150,8 +2173,12 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 _state.value !is ConnectionState.KillSwitch
             ) {
                 delay(5_000); tick++
+                // Screen off/locked: keep WakeLock+WifiLock held
+                // until manual disconnect, re-acquiring if the
+                // system dropped them.
+                acquireLocks()
                 if (_state.value !is ConnectionState.Connected) continue
-                val firstHopAlive = firstHopProxy != null || aether?.isAlive == true
+                val firstHopAlive = if (firstHopProxy != null) proxyBridge?.isRunning == true else aether?.isAlive == true
                 val engineAlive = when (engine) {
                     "wireguard" -> xray?.isAlive == true && wgRelay?.isRunning == true
                     "xray", "proxy" -> xray?.isAlive == true
@@ -2191,7 +2218,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     val uidBytes = TrafficStats.getUidRxBytes(Process.myUid()) +
                         TrafficStats.getUidTxBytes(Process.myUid())
                     val flowing = lastUidBytes > 0 &&
-                        uidBytes - lastUidBytes > 50_000
+                        uidBytes - lastUidBytes > 5_000
                     lastUidBytes = uidBytes
                     val ms = if (flowing) 1L else
                         SocksProbe.probe(finalSocksPort, timeoutMs = 8_000)
@@ -2202,7 +2229,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                             "پروب سلامت تونل ناموفق ($probeFailures)؛ " +
                                 "منتظر اتصال مجدد داخلی Aether…",
                         )
-                        val threshold = 8 // 8x15s=2min of real silence before teardown
+                        val threshold = 12 // 12x15s=3min of real silence before teardown
                         if (probeFailures >= threshold) {
                             reason = "ترافیک تونل قطع شد ($threshold پروب ناموفق)"
                         }
@@ -2218,7 +2245,13 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // keeping Aether, TUN and hev up on the same
                     // SOCKS port so apps see a short pause, not a
                     // full tunnel teardown.
-                    var recovered = if (engine == "psiphon" && recoveries <= 3) {
+                    var recovered = if (!firstHopAlive && engineAlive &&
+                        engine != "openvpn") {
+                        // Only the first hop died: restart just it on
+                        // the same local SOCKS port, keeping the
+                        // output engine, TUN and apps connected.
+                        recoverFirstHopOnly(reason)
+                    } else if (engine == "psiphon" && recoveries <= 3) {
                         // Same Germany, fresh servers, Aether+TUN held.
                         recoverPsiphonOnly(reason)
                     } else {
@@ -2255,6 +2288,33 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
      */
     /** Restart only Psiphon (same region first, same SOCKS port);
      *  Aether first hop, TUN and hev stay up. */
+    private suspend fun recoverFirstHopOnly(reason: String): Boolean {
+        LogBus.log(LogSource.SYSTEM,
+            "بازیابی فقط هاپ اول بدون قطع خروجی/TUN: $reason")
+        setState(ConnectionState.Recovering(reason))
+        val ok = if (firstHopProxy != null) {
+            proxyBridge?.stop(); proxyBridge = null
+            val bridge = ProxyBridge(firstHopProxy!!) {
+                LogBus.log(LogSource.PROXY, it)
+            }
+            if (bridge.start()) { proxyBridge = bridge; true } else false
+        } else {
+            aether?.stop(); aether = null
+            delay(1_000)
+            startAetherStage(getSharedPreferences("settings", MODE_PRIVATE))
+        }
+        if (ok) {
+            // Give the output engine a moment to re-dial through
+            // the restored first hop on the same SOCKS port.
+            delay(3_000)
+            setState(ConnectionState.Connected)
+            startNotificationUpdater()
+            LogBus.log(LogSource.SYSTEM,
+                "هاپ اول برگشت؛ خروجی و TUN قطع نشدند")
+        }
+        return ok
+    }
+
     private suspend fun recoverPsiphonOnly(reason: String): Boolean {
         LogBus.log(LogSource.PSIPHON,
             "بازیابی سایفون بدون قطع TUN: $reason — فقط سایفون دوباره وصل می‌شود…")
@@ -2332,6 +2392,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
     }
 
     private fun disconnect(userInitiated: Boolean) {
+        sessionEndpoint = null; sessionEndpointProtocol = null
         if (userInitiated) getSharedPreferences("settings", MODE_PRIVATE).edit()
             .putBoolean("want_connected", false).apply()
         releaseLocks()
