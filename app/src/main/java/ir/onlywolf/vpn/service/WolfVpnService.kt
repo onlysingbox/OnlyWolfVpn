@@ -1074,9 +1074,8 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             config.put("LimitTunnelProtocols", org.json.JSONArray(listOf(
                 "SSH", "OSSH", "TLS-OSSH",
                 "UNFRONTED-MEEK-OSSH", "UNFRONTED-MEEK-HTTPS-OSSH",
-                "UNFRONTED-MEEK-SESSION-TICKET-OSSH", "SHADOWSOCKS-OSSH",
-                "FRONTED-MEEK-OSSH", "FRONTED-MEEK-CDN-OSSH",
-                "FRONTED-MEEK-HTTP-OSSH", "FRONTED-MEEK-CDN-HTTP-OSSH",
+                "UNFRONTED-MEEK-SESSION-TICKET-OSSH",
+                "FRONTED-MEEK-OSSH", "FRONTED-MEEK-HTTP-OSSH",
             )))
             config.put("DisableTactics", true)
             LogBus.log(LogSource.PSIPHON,
