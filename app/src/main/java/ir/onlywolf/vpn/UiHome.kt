@@ -292,7 +292,6 @@ fun HomeScreen(
                         OvalOption("psiphon", "Ψ", "Psiphon"),
                         OvalOption("tor", "🧅", "Tor"),
                         OvalOption("wireguard", "🛡", "WireGuard"),
-                        OvalOption("openvpn", "🔐", "OpenVPN"),
                     ),
                     selected = engine,
                     enabled = !state.isBusy && !state.isUp,
@@ -361,8 +360,7 @@ fun HomeScreen(
         val engineActive = state is ConnectionState.StartingXray ||
             state is ConnectionState.StartingPsiphon ||
             state is ConnectionState.StartingTor ||
-            state is ConnectionState.StartingWireGuard ||
-            state is ConnectionState.StartingOpenVpn
+            state is ConnectionState.StartingWireGuard
         val firstDone = engineActive || state is ConnectionState.StartingTun || state.isUp
         val engineDone = state is ConnectionState.StartingTun || state.isUp
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -413,18 +411,11 @@ fun HomeScreen(
         )
 
         Spacer(Modifier.height(10.dp))
-        // Boxes 2/3 + 3/3: OpenVPN and WireGuard uploaded files.
+        // Box 2/2: WireGuard uploaded files.
         // Bounded height, internal scroll, safe bottom padding so
         // nothing sits under the phone navigation keys.
         val homePrefs = LocalContext.current.getSharedPreferences(
             "settings", android.content.Context.MODE_PRIVATE)
-        EngineFileBox(
-            palette, fa, title = "OpenVPN",
-            fileName = homePrefs.getString("ovpn_name", "") ?: "",
-            selected = engine == "openvpn",
-            onClick = { onEngineChange("openvpn") },
-        )
-        Spacer(Modifier.height(8.dp))
         EngineFileBox(
             palette, fa, title = "WireGuard",
             fileName = homePrefs.getString("wg_name", "") ?: "",
@@ -606,7 +597,7 @@ fun LogoImage(modifier: Modifier = Modifier) {
 
 /** Output tab: engine selection (Xray/Psiphon/Tor/Aether/Proxy) + profiles. */
 
-/** Small bounded box for an uploaded engine file (OpenVPN/WireGuard). */
+/** Small bounded box for an uploaded engine file (WireGuard). */
 @Composable
 fun EngineFileBox(
     palette: Palette,

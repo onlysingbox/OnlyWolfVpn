@@ -40,11 +40,6 @@
             </intent-filter>
         </activity>
 
-        <!-- tim06 AAR declares its own VpnService; we run its engine
-             inside WolfVpnService instead, so remove theirs. -->
-        <service
-            android:name="com.tim.openvpn.service.OpenVPNService"
-            tools:node="remove" />
 
         <service
             android:name=".service.WolfVpnService"

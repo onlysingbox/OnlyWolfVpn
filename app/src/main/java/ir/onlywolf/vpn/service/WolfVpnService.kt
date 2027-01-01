@@ -70,7 +70,7 @@ data class EndpointScanState(
     val message: String = "",
 )
 
-class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
+class WolfVpnService : VpnService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var connectJob: Job? = null
@@ -198,17 +198,6 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
     @Volatile private var lastUpstreamUrl: String? = null
     private var proxyBridge: ProxyBridge? = null
     private var wgRelay: UdpSocksRelay? = null
-    private var openVpnThread: com.tim.openvpn.OpenVPNThreadv3? = null
-    private var ovpnBridge: HttpConnectBridge? = null
-    @Volatile private var openVpnConnected = false
-    @Volatile private var openVpnFailed = false
-    @Volatile private var fatalConfigError: String? = null
-    // OpenVPN tun_builder data collected via IOpenVPNService callbacks.
-    private var ovpnMtu = 1400
-    private val ovpnDns = mutableListOf<String>()
-    private val ovpnRoutes = mutableListOf<Pair<String, Int>>()
-    private var ovpnLocalIp: com.tim.openvpn.model.CIDRIP? = null
-    private var ovpnLocalIpv6: String? = null
 
     private fun readProxySettings(
         prefs: android.content.SharedPreferences,
@@ -258,7 +247,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 while (!runStages(outboundJson, tunHeld = false, retrying = true)) {
                     fatalConfigError?.let { fatal ->
                         // Impossible combination (e.g. UDP engine via
-                        // HTTP proxy, UDP-only OpenVPN): stop with a
+                        // HTTP proxy): stop with a
                         // clear error instead of fake-connect retrying.
                         fail("پیکربندی", fatal)
                         return@launch
@@ -304,7 +293,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 .putBoolean("aether_auto_default_v1", true).apply()
         }
         engine = prefs.getString("engine", "xray")
-            ?.takeIf { it in listOf("xray", "psiphon", "tor", "wireguard", "openvpn") } ?: "xray"
+            ?.takeIf { it in listOf("xray", "psiphon", "tor", "wireguard") } ?: "xray"
         val inputMode = prefs.getString("input_mode", null)
         val proxy = readProxySettings(prefs)
         if ((inputMode == "http" || inputMode == "socks") && proxy == null) {
@@ -328,24 +317,6 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             prefs.getString("wg_outbound", "").isNullOrBlank()) {
             fatalConfigError = "فایل وایرگارد (.conf) در تب خروجی آپلود نشده"
             return false
-        }
-        if (engine == "openvpn") {
-            val ovpnText = prefs.getString("ovpn_config", "") ?: ""
-            if (ovpnText.isBlank()) {
-                fatalConfigError = "فایل OpenVPN (.ovpn) در تب خروجی آپلود نشده"
-                return false
-            }
-            OpenVpnConfig.validate(ovpnText)?.let {
-                fatalConfigError = it
-                LogBus.log(LogSource.OPENVPN, it)
-                return false
-            }
-            if (OpenVpnConfig.needsAuth(ovpnText) &&
-                prefs.getString("ovpn_user", "").isNullOrBlank()) {
-                fatalConfigError =
-                    "این فایل OpenVPN نام کاربری/رمز می‌خواهد؛ در تب خروجی واردش کن"
-                return false
-            }
         }
         LogBus.log(LogSource.SYSTEM,
             "موتور: ${engine.uppercase()}" +
@@ -451,17 +422,6 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     return false
                 }
             }
-            "openvpn" -> {
-                setState(ConnectionState.StartingOpenVpn)
-                val firstHopPort = if (proxy != null) FirstHopProxy.BRIDGE_PORT
-                    else aetherPort
-                if (!startOpenVpn(prefs, firstHopPort)) {
-                    if (!tunHeld && !retrying) fail("OpenVPN",
-                        "OpenVPN از داخل هاپ اول وصل نشد؛ لاگ OpenVPN را ببین")
-                    return false
-                }
-                finalSocksPort = 0 // TUN is OpenVPN's own; no SOCKS inbound
-            }
             "psiphon" -> {
                 setState(ConnectionState.StartingPsiphon)
                 if (!startPsiphon(upstreamUrl)) {
@@ -552,10 +512,6 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             "موتور ${engine.uppercase()} آماده است (SOCKS محلی $finalSocksPort)؛ حالا TUN فعال می‌شود")
 
         // ---- Stage 3: TUN last ----
-        if (engine == "openvpn") {
-            // OpenVPN already established its TUN via openTun().
-            return true
-        }
         // Good builds 106-115: TUN/hev went DIRECTLY to the
         // Psiphon/Tor SOCKS port. The TCP/DNS bridge added later
         // (140, re-added 161) made HTTP+Psiphon/Tor show TUN
@@ -2068,141 +2024,9 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
     }
 
 
-    // ---------------- OpenVPN engine (OpenVPN3 via tim06 AAR) ----------------
-    // Runs inside OUR VpnService: the engine dials its TCP server
-    // through the first-hop SOCKS5 (socks-proxy in rewritten config)
-    // and asks us for the TUN via openTun(). Wake/wifi locks and the
-    // infinite-recovery supervisor apply exactly like other engines,
-    // so it stays connected screen-off until manual disconnect.
-
-    private suspend fun startOpenVpn(
-        prefs: android.content.SharedPreferences,
-        firstHopSocksPort: Int,
-    ): Boolean {
-        val text = prefs.getString("ovpn_config", "") ?: return false
-        // OpenVPN3 ignores socks-proxy; chain via local HTTP CONNECT
-        // bridge -> first-hop SOCKS5 instead (see HttpConnectBridge).
-        ovpnBridge?.stop()
-        val bridge = HttpConnectBridge(firstHopSocksPort) {
-            LogBus.log(LogSource.OPENVPN, it)
-        }
-        if (!bridge.start()) return false
-        ovpnBridge = bridge
-        val config = OpenVpnConfig.rewrite(
-            text, bridge.port,
-            prefs.getString("ovpn_user", "") ?: "",
-            prefs.getString("ovpn_pass", "") ?: "",
-        ) + "\nping 10\nping-restart 60\n"
-        ovpnDns.clear(); ovpnRoutes.clear()
-        ovpnLocalIp = null; ovpnLocalIpv6 = null; ovpnMtu = 1400
-        openVpnConnected = false
-        openVpnFailed = false
-        val thread = com.tim.openvpn.OpenVPNThreadv3(this, config)
-        openVpnThread = thread
-        Thread(thread, "openvpn3").apply { isDaemon = true; start() }
-        LogBus.log(LogSource.OPENVPN,
-            "OpenVPN (TCP) از داخل هاپ اول (HTTP CONNECT ← SOCKS5 پورت $firstHopSocksPort) وصل می‌شود…")
-        val deadline = System.currentTimeMillis() + 120_000
-        while (System.currentTimeMillis() < deadline) {
-            if (openVpnConnected) return true
-            if (openVpnFailed || openVpnThread == null) {
-                LogBus.log(LogSource.OPENVPN, "موتور OpenVPN قبل از اتصال متوقف شد")
-                return false
-            }
-            delay(500)
-        }
-        LogBus.log(LogSource.OPENVPN, "OpenVPN در ۱۲۰ ثانیه وصل نشد")
-        return false
-    }
-
-    override fun setMtu(mtu: Int) { if (mtu > 0) ovpnMtu = mtu.coerceIn(1240, 1400) }
-    override fun addDNS(dns: String?) { dns?.let { ovpnDns.add(it) } }
-    override fun addRoute(route: com.tim.openvpn.model.CIDRIP?, include: Boolean) {
-        if (include && route != null) ovpnRoutes.add(route.ip to route.len)
-    }
-    override fun addRoute(dest: String?, mask: String?, gateway: String?, iface: String?) {
-        if (dest == null || mask == null) return
-        val len = mask.split('.').sumOf {
-            Integer.bitCount(it.toIntOrNull() ?: 0)
-        }
-        ovpnRoutes.add(dest to len)
-    }
-    override fun addRoutev6(dest: String?, mask: String?) {
-        if (dest == null || mask == null) return
-        runCatching { ovpnRoutes.add(dest to mask.toInt()) }
-    }
-    override fun setDomain(domain: String?) { /* search domain, unused */ }
-    override fun addHttpProxy(host: String?, port: Int): Boolean {
-        LogBus.log(LogSource.OPENVPN, "OpenVPN پروکسی HTTP گزارش کرد: $host:$port")
-        return true
-    }
-    override fun setLocalIP(ip: com.tim.openvpn.model.CIDRIP?) { ovpnLocalIp = ip }
-    override fun setLocalIPv6(ip: String?) { ovpnLocalIpv6 = ip }
-    override fun protectFd(fd: Int): Boolean = protect(fd)
-    override fun trigger_sso(url: String?) {
-        LogBus.log(LogSource.OPENVPN, "OpenVPN SSO لازم دارد و پشتیبانی نمی‌شود: $url")
-    }
-    override val ctResolver: android.content.ContentResolver get() = contentResolver
-    override val connectivityManager: android.net.ConnectivityManager
-        get() = getSystemService(android.net.ConnectivityManager::class.java)!!
-    override fun openvpnStopped() {
-        LogBus.log(LogSource.OPENVPN, "موتور OpenVPN متوقف شد")
-        if (!openVpnConnected) openVpnFailed = true
-        openVpnConnected = false
-    }
-    override fun updateStateThread(state: com.tim.basevpn.state.ConnectionState) {
-        LogBus.log(LogSource.OPENVPN, "وضعیت OpenVPN: $state")
-        val name = state.toString().uppercase()
-        // DISCONNECTED contains "CONNECTED": check failure first.
-        if (name.contains("DISCONNECTED") || name.contains("FAILED")) {
-            if (!openVpnConnected) openVpnFailed = true
-            openVpnConnected = false
-        }
-        else if (name.contains("CONNECTED")) openVpnConnected = true
-    }
-
-    override fun openTun(): ParcelFileDescriptor {
-        return try {
-            val builder = Builder()
-                .setSession("OnlyWolfVpn-OpenVPN")
-                .setMtu(ovpnMtu)
-                .setBlocking(false)
-            ovpnLocalIp?.let { builder.addAddress(it.ip, it.len.coerceIn(0, 32)) }
-                ?: builder.addAddress("10.8.0.2", 24)
-            ovpnLocalIpv6?.let {
-                runCatching {
-                    builder.addAddress(it.substringBefore('/'),
-                        it.substringAfter('/', "128").toIntOrNull() ?: 128)
-                }
-            }
-            if (ovpnRoutes.isEmpty()) {
-                builder.addRoute("0.0.0.0", 0)
-            } else {
-                ovpnRoutes.forEach { (dest, len) ->
-                    runCatching { builder.addRoute(dest, len) }
-                }
-            }
-            if (ovpnDns.isEmpty()) builder.addDnsServer("1.1.1.1")
-            else ovpnDns.forEach { runCatching { builder.addDnsServer(it) } }
-            applySplitTunnel(builder)
-            val fd = builder.establish()
-            tunFd = fd
-            if (fd != null) {
-                openVpnConnected = true
-                LogBus.log(LogSource.OPENVPN, "TUN OpenVPN ساخته شد (mtu=$ovpnMtu)")
-            }
-            fd ?: ParcelFileDescriptor.open(
-                java.io.File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
-        } catch (e: Throwable) {
-            LogBus.log(LogSource.OPENVPN, "ساخت TUN OpenVPN ناموفق: ${e.message}")
-            ParcelFileDescriptor.open(
-                java.io.File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
-        }
-    }
-
     /**
      * Split tunnel for EVERY output engine (Xray/Psiphon/Tor/
-     * WireGuard via startTun, OpenVPN via openTun): only selected
+     * WireGuard via startTun): only selected
      * apps enter the TUN, the rest use direct internet. Our own
      * package is never allowed in (loop prevention for cores).
      */
@@ -2259,7 +2083,6 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         val mtu = when {
             engine == "psiphon" -> 1280
             engine == "wireguard" -> 1200
-            engine == "openvpn" -> ovpnMtu.coerceIn(1240, 1400)
             lastProtocol == "gool" || lastProtocol == "gool-classic" -> 1240
             lastProtocol == "wg" -> 1280
             else -> 1400
@@ -2354,7 +2177,6 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 val engineAlive = when (engine) {
                     "wireguard" -> xray?.isAlive == true && wgRelay?.isRunning == true
                     "xray", "proxy" -> xray?.isAlive == true
-                    "openvpn" -> openVpnConnected && openVpnThread != null
                     "tor" -> tor?.isAlive == true
                     "psiphon" -> psiphonConnected
                     else -> aether?.isAlive == true
@@ -2374,12 +2196,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 }
                 if (!firstHopAlive || !engineAlive) {
                     reason = "هسته ${if (!firstHopAlive) "Aether" else engine.uppercase()} قطع شد"
-                } else if (engine == "openvpn") {
-                    // No SOCKS inbound to probe; OpenVPN ping-restart
-                    // (injected in config) + state callbacks drive
-                    // recovery, wake/wifi locks keep it alive screen-off.
-                    continue
-                } else if (tick % 3 != 0) {
+                }                } else if (tick % 3 != 0) {
                     // Probe every 15s for all engines: 5s probing on
                     // lossy Irancell/WiFi caused false failures and
                     // full-teardown loops (whole internet flapping).
@@ -2417,8 +2234,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // keeping Aether, TUN and hev up on the same
                     // SOCKS port so apps see a short pause, not a
                     // full tunnel teardown.
-                    var recovered = if (!firstHopAlive && engineAlive &&
-                        engine != "openvpn") {
+                    var recovered = if (!firstHopAlive && engineAlive) {
                         // Only the first hop died: restart just it on
                         // the same local SOCKS port, keeping the
                         // output engine, TUN and apps connected.
@@ -2516,11 +2332,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             getSharedPreferences("settings", MODE_PRIVATE).edit()
                 .putBoolean("aether_find_best", true).apply()
         }
-        if (engine == "openvpn") {
-            // OpenVPN owns its TUN; close it and rebuild fully.
-            runCatching { tunFd?.close() }; tunFd = null
-        }
-        if (!runStages(lastOutboundJson ?: "", tunHeld = engine != "openvpn")) {
+        if (!runStages(lastOutboundJson ?: "", tunHeld = true)) {
             LogBus.log(LogSource.SYSTEM, "بازیابی موفق نشد")
             return false
         }
@@ -2532,10 +2344,6 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
     private fun stopEngines() {
         xray?.stop(); xray = null
         wgRelay?.stop(); wgRelay = null
-        runCatching { openVpnThread?.stopVPN() }
-        openVpnThread = null
-        ovpnBridge?.stop(); ovpnBridge = null
-        openVpnConnected = false
         tor?.stop(); tor = null
         runCatching { psiphon?.stop() }; psiphon = null
         psiphonConnected = false

@@ -331,7 +331,6 @@ fun stateLabel(state: ConnectionState, fa: Boolean): String = when (state) {
     ConnectionState.StartingPsiphon -> if (fa) "در حال اتصال سایفون…" else "Connecting Psiphon…"
     ConnectionState.StartingTor -> if (fa) "در حال اتصال تور…" else "Connecting Tor…"
     ConnectionState.StartingWireGuard -> if (fa) "در حال اتصال وایرگارد…" else "Connecting WireGuard…"
-    ConnectionState.StartingOpenVpn -> if (fa) "در حال اتصال OpenVPN…" else "Connecting OpenVPN…"
     ConnectionState.StartingProxy -> if (fa) "در حال اتصال پروکسی اول…" else "Connecting first-hop proxy…"
     ConnectionState.StartingTun -> if (fa) "در حال فعال‌کردن TUN…" else "Activating TUN…"
     ConnectionState.Connected -> if (fa) "متصل" else "Connected"

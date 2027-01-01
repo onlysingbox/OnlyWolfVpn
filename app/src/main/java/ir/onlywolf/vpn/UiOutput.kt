@@ -148,7 +148,6 @@ fun OutputScreen(
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChoiceChip(palette, "WireGuard", engine == "wireguard") { onEngineChange("wireguard") }
-                    ChoiceChip(palette, "OpenVPN", engine == "openvpn") { onEngineChange("openvpn") }
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -159,8 +158,6 @@ fun OutputScreen(
                             else "Tor instead of Xray; no config needed, slower."
                         "wireguard" -> if (fa) "وایرگارد از داخل هاپ اول؛ فایل .conf را پایین آپلود کن. از پروکسی HTTP رد نمی‌شود."
                             else "WireGuard through the first hop; upload a .conf below. Not via HTTP proxy."
-                        "openvpn" -> if (fa) "OpenVPN فقط TCP از داخل هاپ اول؛ فایل .ovpn را پایین آپلود کن."
-                            else "OpenVPN TCP only through the first hop; upload a .ovpn below."
                         else -> if (fa) "Xray از داخل هاپ اول به سرورت وصل می‌شود."
                             else "Xray connects to your server through the first hop."
                     },
@@ -253,10 +250,9 @@ fun OutputScreen(
                 )
             }
         }
-        // Hidden (collapsible) WireGuard / OpenVPN upload sections,
+        // Hidden (collapsible) WireGuard upload section,
         // like the Xray profiles section below.
         UploadConfigSection(palette, fa, kind = "wireguard")
-        UploadConfigSection(palette, fa, kind = "openvpn")
         SettingsCard(palette) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
@@ -401,13 +397,9 @@ fun CountryDropdown(
 }
 
 /**
- * Collapsible multi-config upload section for WireGuard (.conf) /
- * OpenVPN (.ovpn), like the Xray profiles list: upload several files
- * at once, tap to select (✓), delete individually. The selected entry
- * is mirrored to the legacy prefs keys the service/home read.
- * OpenVPN profiles with auth-user-pass ask username/password ONCE in
- * a dialog (password hidden), saved with that config and never asked
- * again unless the config is re-uploaded without credentials.
+ * Collapsible multi-config upload section for WireGuard (.conf),
+ * like the Xray profiles list: upload several files at once, tap
+ * to select (✓), delete individually.
  */
 data class UploadedConfig(
     val id: String, val name: String, val payload: String,
@@ -420,8 +412,8 @@ fun UploadConfigSection(palette: Palette, fa: Boolean, kind: String) {
     val prefs = remember {
         context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     }
-    val listKey = if (kind == "wireguard") "wg_configs" else "ovpn_configs"
-    val selKey = if (kind == "wireguard") "wg_selected_id" else "ovpn_selected_id"
+    val listKey = "wg_configs"
+    val selKey = "wg_selected_id"
 
     fun load(): MutableList<UploadedConfig> {
         val raw = prefs.getString(listKey, "") ?: ""
@@ -438,15 +430,11 @@ fun UploadConfigSection(palette: Palette, fa: Boolean, kind: String) {
         }
         if (list.isEmpty()) {
             // Migrate the old single-file storage.
-            val legacyPayload = prefs.getString(
-                if (kind == "wireguard") "wg_outbound" else "ovpn_config", "") ?: ""
+            val legacyPayload = prefs.getString("wg_outbound", "") ?: ""
             if (legacyPayload.isNotBlank()) {
                 list.add(UploadedConfig(
-                    "legacy", prefs.getString(
-                        if (kind == "wireguard") "wg_name" else "ovpn_name", "") ?: kind,
-                    legacyPayload,
-                    prefs.getString("ovpn_user", "") ?: "",
-                    prefs.getString("ovpn_pass", "") ?: ""))
+                    "legacy", prefs.getString("wg_name", "") ?: kind,
+                    legacyPayload))
             }
         }
         return list
@@ -459,9 +447,6 @@ fun UploadConfigSection(palette: Palette, fa: Boolean, kind: String) {
     }
     var expanded by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    var authFor by remember { mutableStateOf<UploadedConfig?>(null) }
-    var authUser by remember { mutableStateOf("") }
-    var authPass by remember { mutableStateOf("") }
 
     fun persist(list: List<UploadedConfig>, selected: String?) {
         val arr = JSONArray()
@@ -473,29 +458,16 @@ fun UploadConfigSection(palette: Palette, fa: Boolean, kind: String) {
         val sel = list.firstOrNull { it.id == selected } ?: list.firstOrNull()
         val e = prefs.edit().putString(listKey, arr.toString())
         if (sel == null) {
-            e.remove(selKey)
-            if (kind == "wireguard") e.remove("wg_outbound").remove("wg_name")
-            else e.remove("ovpn_config").remove("ovpn_name")
+            e.remove(selKey).remove("wg_outbound").remove("wg_name")
         } else {
             e.putString(selKey, sel.id)
-            if (kind == "wireguard") {
-                e.putString("wg_outbound", sel.payload).putString("wg_name", sel.name)
-            } else {
-                e.putString("ovpn_config", sel.payload).putString("ovpn_name", sel.name)
-                    .putString("ovpn_user", sel.user).putString("ovpn_pass", sel.pass)
-            }
+                .putString("wg_outbound", sel.payload).putString("wg_name", sel.name)
         }
         e.apply()
         configs = list
         selectedId = sel?.id
     }
 
-    fun maybeAskAuth(c: UploadedConfig) {
-        if (kind == "openvpn" && c.user.isBlank() &&
-            ir.onlywolf.vpn.core.OpenVpnConfig.needsAuth(c.payload)) {
-            authUser = ""; authPass = ""; authFor = c
-        }
-    }
 
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -511,14 +483,9 @@ fun UploadConfigSection(palette: Palette, fa: Boolean, kind: String) {
                     ?.bufferedReader()?.readText()
             }.getOrNull()
             if (text.isNullOrBlank()) { errors.add(name); continue }
-            val payload: String? = if (kind == "wireguard") {
-                runCatching {
-                    ir.onlywolf.vpn.core.WireGuardConfig.parseConf(text).toString()
-                }.getOrElse { errors.add("$name: ${it.message}"); null }
-            } else {
-                val err = ir.onlywolf.vpn.core.OpenVpnConfig.validate(text)
-                if (err != null) { errors.add("$name: $err"); null } else text
-            }
+            val payload: String? = runCatching {
+                ir.onlywolf.vpn.core.WireGuardConfig.parseConf(text).toString()
+            }.getOrElse { errors.add("$name: ${it.message}"); null }
             if (payload == null) continue
             if (list.any { it.payload == payload }) continue // duplicate
             val c = UploadedConfig(
@@ -529,58 +496,10 @@ fun UploadConfigSection(palette: Palette, fa: Boolean, kind: String) {
             persist(list, lastAdded?.id ?: selectedId)
             message = if (fa) "$added کانفیگ اضافه شد ✓ (کل: ${list.size})"
                 else "$added config(s) added ✓ (total ${list.size})"
-            lastAdded?.let { maybeAskAuth(it) }
         }
         if (errors.isNotEmpty()) {
             message = (message?.plus("\n") ?: "") + errors.joinToString("\n")
         }
-    }
-
-    // One-time username/password dialog (password hidden), persisted
-    // with the config; not asked again for that config.
-    authFor?.let { target ->
-        AlertDialog(
-            onDismissRequest = { authFor = null },
-            title = {
-                Text(if (fa) "نام کاربری و رمز OpenVPN"
-                    else "OpenVPN username & password")
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        (if (fa) "این فایل یوزر/پس می‌خواهد؛ یک بار وارد کن، ذخیره می‌شود و دیگر نمی‌پرسد: "
-                         else "This file needs credentials; enter once, saved and not asked again: ") +
-                            target.name,
-                        fontSize = 13.sp)
-                    OutlinedTextField(
-                        value = authUser, onValueChange = { authUser = it },
-                        label = { Text(if (fa) "نام کاربری" else "Username") },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    OutlinedTextField(
-                        value = authPass, onValueChange = { authPass = it },
-                        label = { Text(if (fa) "رمز" else "Password") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(), singleLine = true)
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val updated = configs.map {
-                        if (it.id == target.id) it.copy(
-                            user = authUser.trim(), pass = authPass) else it
-                    }
-                    persist(updated, target.id)
-                    authFor = null
-                    message = if (fa) "یوزر/پس ذخیره شد ✓ دیگر نمی‌پرسد"
-                        else "Credentials saved ✓ won't ask again"
-                }) { Text(if (fa) "ذخیره" else "Save") }
-            },
-            dismissButton = {
-                TextButton(onClick = { authFor = null }) {
-                    Text(if (fa) "بعداً" else "Later")
-                }
-            },
-        )
     }
 
     SettingsCard(palette) {
@@ -592,10 +511,7 @@ fun UploadConfigSection(palette: Palette, fa: Boolean, kind: String) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    (if (kind == "wireguard")
-                        if (fa) "وایرگارد (فایل .conf)" else "WireGuard (.conf)"
-                    else
-                        if (fa) "OpenVPN (فایل .ovpn)" else "OpenVPN (.ovpn)") +
+                    (if (fa) "وایرگارد (فایل .conf)" else "WireGuard (.conf)") +
                         if (configs.isNotEmpty()) " (${configs.size})" else "",
                     color = palette.text, fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
@@ -607,12 +523,8 @@ fun UploadConfigSection(palette: Palette, fa: Boolean, kind: String) {
             if (expanded) {
                 if (configs.isEmpty()) {
                     Text(
-                        if (kind == "wireguard")
-                            if (fa) "کانفیگی نیست؛ چند فایل .conf را با هم از گوشی انتخاب کن."
-                            else "No configs; pick several .conf files from your phone."
-                        else
-                            if (fa) "کانفیگی نیست؛ چند فایل .ovpn (فقط TCP) را با هم انتخاب کن."
-                            else "No configs; pick several .ovpn (TCP only) files.",
+                        if (fa) "کانفیگی نیست؛ چند فایل .conf را با هم از گوشی انتخاب کن."
+                        else "No configs; pick several .conf files from your phone.",
                         color = palette.subText, fontSize = 13.sp)
                 }
                 LazyColumn(
@@ -628,7 +540,6 @@ fun UploadConfigSection(palette: Palette, fa: Boolean, kind: String) {
                                     else palette.chipBg)
                                 .clickable {
                                     persist(configs, c.id)
-                                    maybeAskAuth(c)
                                 }
                                 .padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -641,18 +552,7 @@ fun UploadConfigSection(palette: Palette, fa: Boolean, kind: String) {
                                 Text(c.name, color = palette.text, fontSize = 15.sp,
                                     fontWeight = if (selected) FontWeight.Bold
                                         else FontWeight.Normal)
-                                Text(
-                                    when {
-                                        kind == "wireguard" -> "WIREGUARD"
-                                        c.user.isNotBlank() ->
-                                            if (fa) "OPENVPN — یوزر/پس ذخیره شده ✓"
-                                            else "OPENVPN — credentials saved ✓"
-                                        ir.onlywolf.vpn.core.OpenVpnConfig
-                                            .needsAuth(c.payload) ->
-                                            if (fa) "OPENVPN — یوزر/پس لازم دارد"
-                                            else "OPENVPN — needs credentials"
-                                        else -> "OPENVPN"
-                                    },
+                                Text("WIREGUARD",
                                     color = Cyan, fontSize = 11.sp)
                             }
                             Button(

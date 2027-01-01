@@ -22,9 +22,6 @@ sealed interface ConnectionState {
     data object StartingWireGuard : ConnectionState {
         override val labelFa = "در حال اتصال وایرگارد…"
     }
-    data object StartingOpenVpn : ConnectionState {
-        override val labelFa = "در حال اتصال OpenVPN…"
-    }
     data object StartingProxy : ConnectionState {
         override val labelFa = "در حال اتصال پروکسی اول…"
     }
@@ -49,7 +46,7 @@ sealed interface ConnectionState {
     val isBusy: Boolean
         get() = this is StartingAether || this is StartingXray || this is StartingTun ||
             this is StartingPsiphon || this is StartingTor || this is StartingProxy ||
-            this is StartingWireGuard || this is StartingOpenVpn
+            this is StartingWireGuard
     val isUp: Boolean
         get() = this is Connected || this is KillSwitch || this is Recovering
 }
