@@ -196,6 +196,7 @@ class WolfVpnService : VpnService() {
     @Volatile private var lastUpstreamUrl: String? = null
     private var proxyBridge: ProxyBridge? = null
     private var wgRelay: UdpSocksRelay? = null
+    @Volatile private var fatalConfigError: String? = null
 
     private fun readProxySettings(
         prefs: android.content.SharedPreferences,
