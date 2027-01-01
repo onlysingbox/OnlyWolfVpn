@@ -236,6 +236,7 @@ private fun WolfApp() {
     LaunchedEffect(tab) {
         if (tab == 1) {
             peerMasque = prefs.getString("aether_peer_masque", "") ?: ""
+            peerWg = prefs.getString("aether_peer_wg", "") ?: ""
         }
     }
     var showAddDialog by remember { mutableStateOf(false) }

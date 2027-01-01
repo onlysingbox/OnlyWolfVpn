@@ -212,6 +212,16 @@ fun SettingsScreen(
                      else "🤖 Automatic first: on connect the best endpoint is found and placed itself. Buttons are only for manual search",
                     color = palette.subText, fontSize = 12.sp)
                 Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()) {
+                    Text(if (fa) "🤖 اندپوینت خودکار" else "🤖 Auto endpoint",
+                        color = palette.text, fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f))
+                    Switch(checked = endpointAuto,
+                        onCheckedChange = onEndpointAutoChange)
+                }
+                Spacer(Modifier.height(8.dp))
                 OutlinedTextField(value = peerMasque, onValueChange = {},
                     label = { Text(strings.masqueEndpoint) }, singleLine = true,
                     readOnly = true, modifier = Modifier.fillMaxWidth())

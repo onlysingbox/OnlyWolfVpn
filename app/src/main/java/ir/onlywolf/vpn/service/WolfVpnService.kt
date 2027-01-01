@@ -588,10 +588,11 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         // stages, transport, SNI and validation), which saves the
         // winner into the field; the first matching attempt below
         // then connects to that exact endpoint.
-        // Auto finds MASQUE only and places it visibly in the
-        // MASQUE field (Omid 2027-01-01); WireGuard endpoint
-        // search stays on its manual button only.
-        val autoScanProtocol = "masque"
+        // WireGuard same as MASQUE (Omid 2027-01-01): auto finds
+        // the endpoint for the chosen protocol family and places
+        // it visibly in its field (MASQUE or WireGuard).
+        val autoScanProtocol =
+            if (chosen == "wg" || chosen == "gool-classic") "wg" else "masque"
         var autoPeer: String? = null
         if (prefs.getBoolean("aether_endpoint_auto", true)) {
             LogBus.log(LogSource.SYSTEM,
@@ -606,6 +607,16 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     "✅ اندپوینت خودکار پیدا و در فیلد گذاشته شد: $autoPeer"
                 else
                     "اندپوینت خودکار پیدا نشد؛ اتصال با اسکن تازه ادامه پیدا می‌کند")
+            // Announce in Settings/Input endpoint card too, with
+            // the endpoint visible in its MASQUE/WireGuard field.
+            _endpointScan.value = EndpointScanState(
+                running = false, protocol = autoScanProtocol,
+                endpoint = autoPeer ?: "",
+                message = if (autoPeer != null)
+                    "✅ اندپوینت ${protocolName(autoScanProtocol)} پیدا شد و در فیلدش گذاشته شد: $autoPeer"
+                else
+                    "اندپوینت ${protocolName(autoScanProtocol)} پیدا نشد؛ اتصال با اسکن تازه ادامه دارد",
+            )
         }
         LogBus.log(LogSource.SYSTEM,
             "SNI: $sni")
