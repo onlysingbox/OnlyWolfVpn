@@ -7,6 +7,10 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Process
@@ -73,6 +77,10 @@ class WolfVpnService : VpnService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var connectJob: Job? = null
     private var supervisorJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var networkRecoverJob: Job? = null
+    private val recoveryInProgress =
+        java.util.concurrent.atomic.AtomicBoolean(false)
     private var scanJob: Job? = null
     private var scanProcess: CoreProcess? = null
 
@@ -119,6 +127,94 @@ class WolfVpnService : VpnService() {
         runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }; wifiLock = null
     }
 
+    /**
+     * Flight mode / network switch handling (Omid 2027-01-01):
+     * toggling airplane mode or switching operator killed the
+     * Aether socket while the process stayed "connected" and the
+     * chain sat stuck until the slow health probe gave up. On
+     * network loss the saved endpoint/path are invalidated; when
+     * a network returns, reconnect (or recover) immediately with
+     * a fresh scan instead of reusing the dead path. Every step
+     * is runCatching-guarded so a callback can never crash the app.
+     */
+    private fun registerNetworkWatch() {
+        if (networkCallback != null) return
+        runCatching {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE)
+                as ConnectivityManager
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onLost(network: Network) {
+                    runCatching {
+                        LogBus.log(LogSource.SYSTEM,
+                            "شبکه قطع شد (حالت پرواز/تعویض شبکه)؛ اندپوینت قبلی کنار گذاشته شد")
+                        sessionEndpoint = null
+                        sessionEndpointProtocol = null
+                        failedAetherPaths.clear()
+                        currentAetherPath = null
+                    }
+                }
+
+                override fun onAvailable(network: Network) {
+                    runCatching {
+                        val prefs = getSharedPreferences(
+                            "settings", MODE_PRIVATE)
+                        if (!prefs.getBoolean("want_connected", false)) {
+                            return@runCatching
+                        }
+                        networkRecoverJob?.cancel()
+                        networkRecoverJob = scope.launch {
+                            delay(2_000)
+                            runCatching {
+                                if (_state.value is ConnectionState.Connected) {
+                                    val ms = SocksProbe.probe(
+                                        finalSocksPort, timeoutMs = 4_000)
+                                    if (ms == null &&
+                                        _state.value is ConnectionState.Connected
+                                    ) {
+                                        LogBus.log(LogSource.SYSTEM,
+                                            "شبکه برگشت ولی تونل ترافیک ندارد؛ بازیابی فوری با اسکن تازه…")
+                                        recoverTunnel(
+                                            "شبکه برگشت (حالت پرواز/تعویض شبکه)")
+                                    }
+                                } else if (connectJob?.isActive != true &&
+                                    !_state.value.isUp
+                                ) {
+                                    LogBus.log(LogSource.SYSTEM,
+                                        "شبکه برگشت؛ اتصال خودکار از سر گرفته می‌شود")
+                                    connect(lastOutboundJson
+                                        ?: prefs.getString(
+                                            "last_outbound", "") ?: "")
+                                }
+                            }.onFailure {
+                                LogBus.log(LogSource.SYSTEM,
+                                    "بازیابی شبکه ناموفق بود، برنامه ادامه می‌دهد: ${it.message}")
+                            }
+                        }
+                    }
+                }
+            }
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(request, callback)
+            networkCallback = callback
+        }.onFailure {
+            LogBus.log(LogSource.SYSTEM,
+                "ناظر شبکه فعال نشد، اتصال عادی ادامه دارد: ${it.message}")
+        }
+    }
+
+    private fun unregisterNetworkWatch() {
+        val callback = networkCallback ?: return
+        networkCallback = null
+        networkRecoverJob?.cancel(); networkRecoverJob = null
+        runCatching {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE)
+                as ConnectivityManager
+            cm.unregisterNetworkCallback(callback)
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Sticky restart after system kill / Doze: if user had not
         // disconnected, reconnect automatically.
@@ -126,6 +222,7 @@ class WolfVpnService : VpnService() {
             val prefs = getSharedPreferences("settings", MODE_PRIVATE)
             if (prefs.getBoolean("want_connected", false)) {
                 acquireLocks()
+                registerNetworkWatch()
                 startForegroundCompat("در حال اتصال مجدد…")
                 connect(prefs.getString("last_outbound", "") ?: "")
             } else stopSelf()
@@ -140,6 +237,7 @@ class WolfVpnService : VpnService() {
                     .putBoolean("want_connected", true)
                     .putString("last_outbound", outbound).apply()
                 acquireLocks()
+                registerNetworkWatch()
                 startForegroundCompat("در حال اتصال…")
                 connect(outbound)
             }
@@ -168,6 +266,7 @@ class WolfVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        unregisterNetworkWatch()
         releaseLocks()
         teardownAll()
         scope.cancel()
@@ -802,13 +901,19 @@ class WolfVpnService : VpnService() {
                     // MASQUE H3 (more SNIs, longer), NAT64 off.
                     // Irancell + Psiphon (Omid log 2027-01-01):
                     // H3 hunting stalls there while H2/TCP is the
-                    // path that answers, so H2 goes first.
-                    addAll(masqueAttempts("h2", 2, 60_000))
-                    // Aether on Irancell connected via IPv6 + H2
-                    // (Omid 2027-01-01); IPv4 H2 above stays first
-                    // so MCI is unchanged.
-                    add(Attempt("masque", sni, "h2", "balanced", 60_000,
-                        freshPeer = true, forceFragment = true, ipVersion = 6))
+                    // path that answers, so H2 goes first THERE.
+                    // On MCI plain MASQUE H3 is the proven Psiphon
+                    // path (good builds 111-115); H2-first on every
+                    // operator made Aether connect while Psiphon
+                    // never crossed (Omid 2027-01-01).
+                    if (operator == "irancell") {
+                        add(Attempt("masque", sni, "h2", "balanced", 60_000,
+                            freshPeer = true, forceFragment = true, ipVersion = 6))
+                        addAll(masqueAttempts("h2", 2, 60_000))
+                    } else {
+                        addAll(masqueAttempts("h3", 4, 60_000, "balanced"))
+                        addAll(masqueAttempts("h2", 2, 60_000))
+                    }
                     // Irancell settings: only WireGuard over
                     // MASQUE (Gool) worked (Omid 2027-01-01).
                     add(Attempt("gool", sni, "h2", "balanced", 90_000,
@@ -824,6 +929,15 @@ class WolfVpnService : VpnService() {
                 }
                 chosen == "auto" -> {
                     if (operator == "irancell") {
+                        // Plain MASQUE first (IPv6+H2 is the path
+                        // that answered on Irancell), Gool after:
+                        // outputs (Xray/Tor/WireGuard) cross plain
+                        // MASQUE, but through Gool's double tunnel
+                        // Aether showed connected while no output
+                        // ever crossed (Omid 2027-01-01).
+                        add(Attempt("masque", sni, "h2", "balanced", 60_000,
+                            freshPeer = true, forceFragment = true, ipVersion = 6))
+                        addAll(masqueAttempts("h2", 2, 60_000))
                         add(Attempt("gool", sni, "h2", "balanced", 90_000,
                             freshPeer = true, forceFragment = true,
                             nat64 = "off", ipVersion = 6))
@@ -1068,8 +1182,12 @@ class WolfVpnService : VpnService() {
                 " — کشور عوض نمی‌شود؛ همان کشور با سرورهای تازه تکرار می‌شود")
         val reasons = mutableListOf<String>()
         val viaProxy = firstHopProxy != null
+        // Bounded so a dead Aether path is abandoned and the next
+        // retry takes a different path: 240+240+300s burned ~13
+        // minutes per path, so on Irancell the output looked like
+        // it would never connect (Omid 2027-01-01).
         val timeouts = if (viaProxy) listOf(120_000L, 120_000L, 180_000L)
-            else listOf(240_000L, 240_000L, 300_000L)
+            else listOf(120_000L, 120_000L, 180_000L)
         for ((i, timeoutMs) in timeouts.withIndex()) {
             LogBus.log(LogSource.PSIPHON,
                 "تلاش سایفون ${i + 1}/${timeouts.size}: کشور=" +
@@ -1417,7 +1535,7 @@ class WolfVpnService : VpnService() {
         socksPort: Int,
         timeoutMs: Long,
         earlyAbort: () -> Boolean = { false },
-        probeTimeoutMs: Int = 8_000,
+        probeTimeoutMs: Int = 4_000,
         alive: () -> Boolean,
     ): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
@@ -1435,7 +1553,7 @@ class WolfVpnService : VpnService() {
                 LogBus.log(LogSource.SYSTEM, "تست ترافیک واقعی روی پورت $socksPort موفق (${ms}ms)")
                 return true
             }
-            delay(2_000)
+            delay(1_000)
         }
         return false
     }
@@ -1937,9 +2055,9 @@ class WolfVpnService : VpnService() {
                         sniOverride = sniAt(0),
                         ipVersion = if (peer.startsWith("[")) 6 else 4,
                         protocolOverride =
-                            if (protocol == "masque" &&
-                                prefs.getString("aether_last_protocol", "") == "gool" &&
-                                engine != "psiphon") "gool" else null,
+                            if (protocol == "masque" && !quick &&
+                                prefs.getString("aether_last_protocol", "") == "gool")
+                                "gool" else null,
                     )
                 }
                 val masqueStages =
@@ -1969,12 +2087,15 @@ class WolfVpnService : VpnService() {
                     listOfNotNull(savedStage) +
                         stagesRaw.filter { it.peer != savedPeer }
                     else stagesRaw
-                // Psiphon cannot cross Gool (build 111 regression):
-                // never adopt a Gool scan tunnel for it. On auto
-                // connect, skip Aether paths an output already
-                // failed to cross; manual scan stays unfiltered.
+                // Outputs cannot cross Gool (build 111 Psiphon
+                // regression; Omid 2027-01-01: on Irancell Aether
+                // connects but NO output does): never adopt a Gool
+                // scan tunnel as first hop for any output engine.
+                // Manual Best-endpoint scan stays unfiltered. On
+                // auto connect, also skip Aether paths an output
+                // already failed to cross.
                 val stages = stagesAll.filter { stage ->
-                    !(engine == "psiphon" && stage.protocolOverride == "gool") &&
+                    !(quick && stage.protocolOverride == "gool") &&
                         (!quick || "${stage.protocolOverride ?: protocol}/" +
                             "${stage.transport ?: transport}/${stage.ipVersion}"
                             !in failedAetherPaths)
@@ -2287,7 +2408,11 @@ class WolfVpnService : VpnService() {
         val mtu = when {
             firstHopProxy != null && engine == "xray" -> 1280
             engine == "psiphon" -> 1280
-            engine == "wireguard" -> 1200
+            // TUN packet + WG overhead (60) + SOCKS UDP header must
+            // fit the MASQUE datagram; at 1200 full-size packets
+            // silently dropped and the WG output sat on TUN with
+            // no traffic (Omid, MCI, 2027-01-01).
+            engine == "wireguard" -> 1100
             lastProtocol == "gool" || lastProtocol == "gool-classic" -> 1240
             lastProtocol == "wg" -> 1280
             else -> 1400
@@ -2304,8 +2429,22 @@ class WolfVpnService : VpnService() {
         // Psiphon nests SSH inside MASQUE: 1280 avoids fragmentation
         // stalls on that double encapsulation; others keep 1400.
         // A stale hev/TUN from the previous attempt (WireGuard
-        // recovery) made the UI sit on TUN forever: stop it first.
-        runCatching { tproxy?.TProxyStopService() }; tproxy = null
+        // recovery) made the UI sit on TUN forever: stop it first
+        // AND wait until the native thread has really exited.
+        // TProxyStopService is asynchronous; starting a new hev
+        // while the old one still owns the TUN fd made the new
+        // start fail/hang on the TUN stage every retry.
+        val oldTp = tproxy
+        if (oldTp != null) {
+            runCatching { oldTp.TProxyStopService() }
+            val stopDeadline = System.currentTimeMillis() + 3_000
+            while (System.currentTimeMillis() < stopDeadline &&
+                runCatching { oldTp.TProxyIsRunning() }.getOrDefault(false)
+            ) {
+                Thread.sleep(100)
+            }
+            tproxy = null
+        }
         runCatching { tunFd?.close() }; tunFd = null
         val mtu = autoMtu()
         LogBus.log(LogSource.TUN, "starting TUN mtu=$mtu sdk=${Build.VERSION.SDK_INT}")
@@ -2364,6 +2503,10 @@ class WolfVpnService : VpnService() {
         starter.join(10_000)
         val ok = if (starter.isAlive) {
             LogBus.log(LogSource.TUN, "hev start timeout (10s)؛ TUN دوباره ساخته می‌شود")
+            // Unblock the stuck native start so it cannot later
+            // grab the fd we are about to close/reuse.
+            runCatching { tp.TProxyStopService() }
+            starter.join(2_000)
             false
         } else okBox.get()
         LogBus.log(LogSource.TUN, "hev TProxyStartService -> $ok")
@@ -2541,6 +2684,16 @@ class WolfVpnService : VpnService() {
     }
 
     private suspend fun recoverTunnel(reason: String): Boolean {
+        // Supervisor and the network-return watcher can both ask
+        // for recovery (flight mode); running two recoveries at
+        // once tore down each other's cores and crashed/stuck
+        // the chain. One at a time.
+        if (!recoveryInProgress.compareAndSet(false, true)) {
+            LogBus.log(LogSource.SYSTEM,
+                "بازیابی دیگری در جریان است؛ درخواست تکراری رد شد")
+            return false
+        }
+        try {
         LogBus.log(LogSource.SYSTEM,
             "بازیابی خودکار: $reason — TUN نگه داشته شد (بدون نشت مستقیم)، " +
                 "هاپ اول و موتور ${engine.uppercase()} دوباره وصل می‌شوند…")
@@ -2560,6 +2713,16 @@ class WolfVpnService : VpnService() {
         setState(ConnectionState.Connected)
         startNotificationUpdater()
         return true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            // A recovery crash must not kill the app/chain.
+            LogBus.log(LogSource.SYSTEM,
+                "بازیابی خطا داد ولی برنامه ادامه می‌دهد: ${e.message}")
+            return false
+        } finally {
+            recoveryInProgress.set(false)
+        }
     }
 
     private fun stopEngines() {
@@ -2596,6 +2759,7 @@ class WolfVpnService : VpnService() {
         failedAetherPaths.clear(); currentAetherPath = null
         if (userInitiated) getSharedPreferences("settings", MODE_PRIVATE).edit()
             .putBoolean("want_connected", false).apply()
+        unregisterNetworkWatch()
         releaseLocks()
         connectJob?.cancel()
         supervisorJob?.cancel()
@@ -2771,11 +2935,11 @@ class WolfVpnService : VpnService() {
         private const val AETHER_FALLBACK_TIMEOUT_MS = 90_000L
         private const val AETHER_GOOL_TIMEOUT_MS = 150_000L
         private const val DEFAULT_SNI = "chatgpt.com"
-        private const val XRAY_TIMEOUT_MS = 90_000L
+        private const val XRAY_TIMEOUT_MS = 60_000L
         private const val SCAN_SOCKS_PORT = 1821
         private const val SCAN_TIMEOUT_MS = 90_000L
         private const val TOR_SOCKS_PORT = 9050
-        private const val TOR_ATTEMPT_MS = 180_000L
+        private const val TOR_ATTEMPT_MS = 120_000L
         private const val PSIPHON_SOCKS_PORT = 10809
         private const val PSIPHON_TIMEOUT_MS = 300_000L
 

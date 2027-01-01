@@ -51,7 +51,7 @@ object WireGuardConfig {
         // MASQUE first hop and the handshake/data plane stalls.
         // 1200: WG datagram + SOCKS5 UDP header inside MASQUE must
         // stay under the first hop's datagram size, else silent drops.
-        settings.put("mtu", minOf(iface["mtu"]?.toIntOrNull() ?: 1200, 1200))
+        settings.put("mtu", minOf(iface["mtu"]?.toIntOrNull() ?: 1100, 1100))
         val peerArray = JSONArray()
         for (p in peers) {
             val publicKey = p["publickey"]
@@ -96,7 +96,7 @@ object WireGuardConfig {
         val outbound = JSONObject(outboundJson)
         val settings = outbound.getJSONObject("settings")
         // Enforce on already-stored configs too (they are not reparsed).
-        settings.put("mtu", minOf(settings.optInt("mtu", 1200), 1200))
+        settings.put("mtu", minOf(settings.optInt("mtu", 1100), 1100))
         val peers = settings.getJSONArray("peers")
         for (i in 0 until peers.length()) {
             val peer = peers.getJSONObject(i)
