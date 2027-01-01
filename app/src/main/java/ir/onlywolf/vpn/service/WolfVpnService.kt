@@ -2210,7 +2210,7 @@ class WolfVpnService : VpnService() {
                 }
                 if (!firstHopAlive || !engineAlive) {
                     reason = "هسته ${if (!firstHopAlive) "Aether" else engine.uppercase()} قطع شد"
-                }                } else if (tick % 3 != 0) {
+                } else if (tick % 3 != 0) {
                     // Probe every 15s for all engines: 5s probing on
                     // lossy Irancell/WiFi caused false failures and
                     // full-teardown loops (whole internet flapping).
