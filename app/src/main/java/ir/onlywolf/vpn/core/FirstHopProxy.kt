@@ -414,14 +414,14 @@ object FirstHopProxy {
         for ((host, port) in targets) {
             val started = System.currentTimeMillis()
             try {
-                connectVia(proxy, host, port).use { raw ->
-                    // Real traffic, not just CONNECT: TLS + HTTP answer
-                    // through the proxy, like the output engine will do.
-                    val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
-                        .createSocket(raw, host, port, false) as SSLSocket
-                    tls.soTimeout = 10_000
-                    tls.startHandshake()
-                    log("تست پروکسی اول موفق: TLS به $host:$port از داخل ${proxy.describe()} " +
+                // A successful CONNECT/handshake to a real target IS
+                // the first hop working: that is exactly what every
+                // output engine asks it for. Requiring a TLS
+                // handshake to the probe target on top rejected
+                // working HTTP proxies (first-hop error) when the
+                // target/SNI itself was filtered.
+                connectVia(proxy, host, port).use {
+                    log("تست پروکسی اول موفق: اتصال به $host:$port از داخل ${proxy.describe()} " +
                         "(${System.currentTimeMillis() - started}ms)")
                 }
                 return null
@@ -492,7 +492,8 @@ class ProxyBridge(
             val inp = client.getInputStream()
             val out = client.getOutputStream()
             val greet = ByteArray(2)
-            if (inp.read(greet) < 2 || greet[0].toInt() != 5) return
+            readAll(inp, greet)
+            if (greet[0].toInt() != 5) return
             val nMethods = greet[1].toInt() and 0xFF
             val methods = ByteArray(nMethods)
             var off = 0
@@ -503,12 +504,7 @@ class ProxyBridge(
             }
             out.write(byteArrayOf(5, 0)); out.flush()
             val head = ByteArray(4)
-            off = 0
-            while (off < 4) {
-                val r = inp.read(head, off, 4 - off)
-                if (r < 0) return
-                off += r
-            }
+            readAll(inp, head)
             val cmd = head[1].toInt() and 0xFF
             val atyp = head[3].toInt() and 0xFF
             val host: String = when (atyp) {

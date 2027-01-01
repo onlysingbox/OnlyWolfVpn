@@ -630,15 +630,16 @@ class WolfVpnService : VpnService() {
                 if (ok && adoptScan && scanProcess?.isAlive == true) {
                     val probeMs = SocksProbe.probe(
                         SCAN_SOCKS_PORT, timeoutMs = 8_000)
-                    // A validated scan tunnel is accepted for every
-                    // output even if probe destinations are blocked
-                    // on this network (Irancell log 2027-01-01:
-                    // endpoint found, then the working scan tunnel
-                    // was killed and the pinned reconnect never
-                    // connected). The output engine itself is
-                    // traffic-tested next; if it cannot cross, the
-                    // retry rescans fresh.
-                    if (true) {
+                    // Adopt ONLY with real traffic. Accepting a
+                    // merely-validated scan tunnel (if(true) before)
+                    // showed Aether connected on Irancell AND MCI
+                    // while every output (Tor/Psiphon/Xray/WireGuard)
+                    // failed through it. The probe now resolves DNS
+                    // inside the tunnel, so a failure here is a
+                    // tunnel that does not carry data: kill it and
+                    // let the normal attempts try other
+                    // protocols/transports fresh.
+                    if (probeMs != null) {
                         aether = scanProcess; scanProcess = null
                         aetherPort = SCAN_SOCKS_PORT
                         lastProtocol = prefs.getString(
@@ -657,8 +658,10 @@ class WolfVpnService : VpnService() {
                         return true
                     }
                     LogBus.log(LogSource.SYSTEM,
-                        "تونل اسکن ترافیک واقعی نداشت؛ تلاش عادی ادامه پیدا می‌کند")
+                        "تونل اسکن ترافیک واقعی نداشت؛ قبول نیست، تلاش‌های عادی با مسیرهای دیگر ادامه پیدا می‌کند")
                     scanProcess?.stop(); scanProcess = null
+                    autoPeer = null
+                    sessionEndpoint = null; sessionEndpointProtocol = null
                 }
             }
             LogBus.log(LogSource.SYSTEM,
