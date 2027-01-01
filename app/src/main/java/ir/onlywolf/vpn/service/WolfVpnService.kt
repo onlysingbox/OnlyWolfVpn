@@ -1937,7 +1937,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
     private fun autoMtu(): Int {
         val mtu = when {
             engine == "psiphon" -> 1280
-            engine == "wireguard" -> 1280
+            engine == "wireguard" -> 1200
             engine == "openvpn" -> ovpnMtu.coerceIn(1240, 1400)
             lastProtocol == "gool" || lastProtocol == "gool-classic" -> 1240
             lastProtocol == "wg" -> 1280
@@ -2022,7 +2022,8 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 if (_state.value !is ConnectionState.Connected) continue
                 val firstHopAlive = firstHopProxy != null || aether?.isAlive == true
                 val engineAlive = when (engine) {
-                    "xray", "proxy", "wireguard" -> xray?.isAlive == true
+                    "wireguard" -> xray?.isAlive == true && wgRelay?.isRunning == true
+                    "xray", "proxy" -> xray?.isAlive == true
                     "openvpn" -> openVpnConnected && openVpnThread != null
                     "tor" -> tor?.isAlive == true
                     "psiphon" -> psiphonConnected

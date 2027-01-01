@@ -49,7 +49,9 @@ object WireGuardConfig {
             .put("noKernelTun", true)
         // Clamp MTU: full-size WG datagrams fragment/drop inside the
         // MASQUE first hop and the handshake/data plane stalls.
-        settings.put("mtu", minOf(iface["mtu"]?.toIntOrNull() ?: 1280, 1280))
+        // 1200: WG datagram + SOCKS5 UDP header inside MASQUE must
+        // stay under the first hop's datagram size, else silent drops.
+        settings.put("mtu", minOf(iface["mtu"]?.toIntOrNull() ?: 1200, 1200))
         val peerArray = JSONArray()
         for (p in peers) {
             val publicKey = p["publickey"]
@@ -63,8 +65,10 @@ object WireGuardConfig {
                 // Full-tunnel output: a split AllowedIPs from the file
                 // would leave the probe/apps outside the WG peer.
             p["presharedkey"]?.let { peerJson.put("preSharedKey", it) }
-            peerJson.put("keepAlive",
-                p["persistentkeepalive"]?.toIntOrNull() ?: 15)
+            // Through Aether/proxy NAT the UDP mapping dies when idle;
+            // a conf with 0/absent/>15 keepalive goes stale and drops.
+            val ka = p["persistentkeepalive"]?.toIntOrNull() ?: 15
+            peerJson.put("keepAlive", if (ka in 1..15) ka else 15)
             peerArray.put(peerJson)
         }
         settings.put("peers", peerArray)
@@ -90,9 +94,15 @@ object WireGuardConfig {
     /** Runtime copy with the peer endpoint pointed at the local relay. */
     fun withRelayEndpoint(outboundJson: String, relayPort: Int): String {
         val outbound = JSONObject(outboundJson)
-        val peers = outbound.getJSONObject("settings").getJSONArray("peers")
+        val settings = outbound.getJSONObject("settings")
+        // Enforce on already-stored configs too (they are not reparsed).
+        settings.put("mtu", minOf(settings.optInt("mtu", 1200), 1200))
+        val peers = settings.getJSONArray("peers")
         for (i in 0 until peers.length()) {
-            peers.getJSONObject(i).put("endpoint", "127.0.0.1:$relayPort")
+            val peer = peers.getJSONObject(i)
+            peer.put("endpoint", "127.0.0.1:$relayPort")
+            val ka = peer.optInt("keepAlive", 15)
+            if (ka !in 1..15) peer.put("keepAlive", 15)
         }
         return outbound.toString()
     }

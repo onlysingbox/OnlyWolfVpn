@@ -25,11 +25,13 @@ class UdpSocksRelay(
 ) {
     @Volatile private var running = false
     private var local: DatagramSocket? = null
-    private var upstream: DatagramSocket? = null
-    private var control: Socket? = null
+    @Volatile private var upstream: DatagramSocket? = null
+    @Volatile private var control: Socket? = null
     @Volatile private var clientAddr: InetSocketAddress? = null
+    @Volatile private var lastReassociateMs = 0L
 
     val port: Int get() = local?.localPort ?: -1
+    val isRunning: Boolean get() = running && local?.isClosed == false
 
     fun start(): Boolean {
         return try {
@@ -40,16 +42,18 @@ class UdpSocksRelay(
             // a wildcard socket can source from another interface.
             val up = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
             up.receiveBufferSize = 1_048_576
+            up.soTimeout = 1_000
             up.connect(relayAddr)
             upstream = up
             val loc = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
             loc.receiveBufferSize = 1_048_576
+            loc.soTimeout = 1_000
             local = loc
             running = true
-            Thread({ pumpLocal(loc, up) }, "wg-relay-out").apply {
+            Thread({ pumpLocal(loc) }, "wg-relay-out").apply {
                 isDaemon = true; start()
             }
-            Thread({ pumpUpstream(up, loc) }, "wg-relay-in").apply {
+            Thread({ pumpUpstream(loc) }, "wg-relay-in").apply {
                 isDaemon = true; start()
             }
             log("رله UDP وایرگارد: 127.0.0.1:${loc.localPort} ← SOCKS5 هاپ اول " +
@@ -74,33 +78,76 @@ class UdpSocksRelay(
     @Volatile private var sentCount = 0L
     @Volatile private var recvCount = 0L
 
-    private fun pumpLocal(loc: DatagramSocket, up: DatagramSocket) {
+    /** Re-run UDP ASSOCIATE when the first hop drops the association
+     *  (idle NAT / Aether reconnect). Without this the relay stayed
+     *  "up" but silently blackholed WireGuard until full recovery. */
+    @Synchronized
+    private fun reassociate(): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastReassociateMs < 5_000) return upstream != null
+        lastReassociateMs = now
+        return try {
+            val (ctrl, relayAddr) = udpAssociate(socksPort)
+            val up = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+            up.receiveBufferSize = 1_048_576
+            up.soTimeout = 1_000
+            up.connect(relayAddr)
+            runCatching { upstream?.close() }
+            runCatching { control?.close() }
+            upstream = up
+            control = ctrl
+            log("رله UDP وایرگارد دوباره به هاپ اول وصل شد ✓")
+            true
+        } catch (e: Exception) {
+            log("رله UDP وایرگارد: اتصال مجدد به هاپ اول ناموفق: ${e.message}")
+            false
+        }
+    }
+
+    private fun pumpLocal(loc: DatagramSocket) {
         val buf = ByteArray(65_535)
         val header = socksUdpHeader(targetHost, targetPort)
         while (running) {
             val packet = DatagramPacket(buf, buf.size)
             try {
                 loc.receive(packet)
-            } catch (_: Exception) { break }
+            } catch (_: java.net.SocketTimeoutException) { continue }
+            catch (_: Exception) { break }
             clientAddr = InetSocketAddress(packet.address, packet.port)
             val wrapped = header + buf.copyOfRange(0, packet.length)
-            runCatching { up.send(DatagramPacket(wrapped, wrapped.size)) }
-                .onSuccess {
-                    sentCount++
-                    if (sentCount == 1L) log("رله UDP: اولین بسته وایرگارد به هاپ اول رفت (${packet.length} بایت)")
-                    if (sentCount == 20L && recvCount == 0L)
-                        log("رله UDP: ۲۰ بسته رفت ولی هنوز پاسخی از سرور وایرگارد نیامده (هندشیک گیر کرده)")
+            val up = upstream
+            val sent = up != null && runCatching {
+                up.send(DatagramPacket(wrapped, wrapped.size))
+            }.isSuccess
+            if (sent) {
+                sentCount++
+                if (sentCount == 1L) log("رله UDP: اولین بسته وایرگارد به هاپ اول رفت (${packet.length} بایت)")
+                if (sentCount == 20L && recvCount == 0L)
+                    log("رله UDP: ۲۰ بسته رفت ولی هنوز پاسخی از سرور وایرگارد نیامده (هندشیک گیر کرده)")
+            } else if (reassociate()) {
+                runCatching {
+                    upstream?.send(DatagramPacket(wrapped, wrapped.size))
                 }
+            }
         }
     }
 
-    private fun pumpUpstream(up: DatagramSocket, loc: DatagramSocket) {
+    private fun pumpUpstream(loc: DatagramSocket) {
         val buf = ByteArray(65_535)
         while (running) {
+            val up = upstream
+            if (up == null) { Thread.sleep(500); continue }
             val packet = DatagramPacket(buf, buf.size)
             try {
                 up.receive(packet)
-            } catch (_: Exception) { break }
+            } catch (_: java.net.SocketTimeoutException) {
+                // Control connection dead => association is gone.
+                if (control?.isClosed == true) reassociate()
+                continue
+            } catch (_: Exception) {
+                if (running && upstream === up) reassociate()
+                continue
+            }
             val offset = socksUdpHeaderLength(buf, packet.length) ?: continue
             val client = clientAddr ?: continue
             val payload = buf.copyOfRange(offset, packet.length)
@@ -161,6 +208,7 @@ class UdpSocksRelay(
                 else -> throw IllegalStateException("نوع آدرس ناشناخته در پاسخ SOCKS5")
             }
             ctrl.soTimeout = 0
+            runCatching { ctrl.keepAlive = true }
             return ctrl to relay
         }
 
