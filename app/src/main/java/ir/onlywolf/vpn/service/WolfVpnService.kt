@@ -815,6 +815,8 @@ class WolfVpnService : VpnService() {
                     // on Connect; later attempts fresh-scan.
                     add(Attempt("wg", sni, "none", "balanced", 75_000,
                         freshPeer = true, noize = "aggressive"))
+                    add(Attempt("wg", sni, "none", "balanced", 75_000,
+                        freshPeer = true, noize = "aggressive", ipVersion = 6))
                     add(Attempt("wg", sni, "none", "thorough", 90_000,
                         freshPeer = true, noize = "aggressive"))
                     if (fallback) {
@@ -1782,19 +1784,25 @@ class WolfVpnService : VpnService() {
                     masqueStagesBase[1], masqueStagesBase[0],
                 ) + masqueStagesBase.drop(4) else masqueStagesBase
                 val stages = if (quick && protocol == "wg") listOf(
-                    Stage("اندپوینت ثابت‌شده 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 25_000),
-                    Stage("اسکن سریع aggressive", "balanced", "aggressive", null, 25_000),
-                    Stage("اسکن سریع balanced", "balanced", "balanced", null, 20_000),
+                    Stage("اندپوینت ثابت‌شده IPv4 ـ 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 25_000),
+                    // Endpoint is hard to find: test IPv6 AND IPv4.
+                    Stage("اسکن WireGuard روی IPv6 + نویز aggressive", "balanced", "aggressive", null, 30_000, ipVersion = 6),
+                    Stage("اسکن سریع IPv4 + نویز aggressive", "balanced", "aggressive", null, 25_000),
+                    Stage("اسکن WireGuard روی IPv6 + نویز balanced", "balanced", "balanced", null, 25_000, ipVersion = 6),
+                    Stage("اسکن سریع IPv4 + نویز balanced", "balanced", "balanced", null, 20_000),
                 ) else if (protocol == "masque") masqueStages
                 else if (protocol == "wg") listOf(
-                    Stage("اندپوینت ثابت‌شده 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 25_000),
-                    Stage("اسکن balanced + نویز aggressive", "balanced", "aggressive", null, 30_000),
-                    Stage("اسکن balanced + نویز balanced", "balanced", "balanced", null, 30_000),
+                    Stage("اندپوینت ثابت‌شده IPv4 ـ 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 25_000),
+                    Stage("اسکن WireGuard روی IPv6 + نویز aggressive", "balanced", "aggressive", null, 35_000, ipVersion = 6),
+                    Stage("اسکن IPv4 balanced + نویز aggressive", "balanced", "aggressive", null, 30_000),
+                    Stage("اسکن WireGuard روی IPv6 + نویز balanced", "balanced", "balanced", null, 30_000, ipVersion = 6),
+                    Stage("اسکن IPv4 balanced + نویز balanced", "balanced", "balanced", null, 30_000),
                     Stage("پورت 443 روی 162.159.198.1", "balanced", "aggressive", "162.159.198.1:443", 10_000),
                     Stage("پورت 53 روی 188.114.98.1", "balanced", "aggressive", "188.114.98.1:53", 10_000),
                     Stage("پورت 123 روی 188.114.99.1", "balanced", "aggressive", "188.114.99.1:123", 10_000),
                     Stage("پورت 2408 روی 162.159.199.1", "balanced", "aggressive", "162.159.199.1:2408", 10_000),
-                    Stage("اسکن thorough + نویز aggressive", "thorough", "aggressive", null, 40_000),
+                    Stage("اسکن thorough IPv6 + نویز aggressive", "thorough", "aggressive", null, 40_000, ipVersion = 6),
+                    Stage("اسکن thorough IPv4 + نویز aggressive", "thorough", "aggressive", null, 40_000),
                 ) else masqueStages
                 var found: String? = null
                 var failReason: String? = null
