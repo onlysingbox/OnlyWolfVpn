@@ -579,11 +579,28 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             val forceFragment: Boolean = false,
             val nat64: String? = null,
         )
-        fun masqueAttempts(tr: String, count: Int, timeout: Long) =
+        fun masqueAttempts(tr: String, count: Int, timeout: Long,
+            scanMode: String = "balanced") =
             sniPool.take(count).map {
-                Attempt("masque", it, tr, "balanced", timeout,
+                Attempt("masque", it, tr, scanMode, timeout,
                     freshPeer = tr == "h2", forceFragment = tr == "h2")
             }
+        // Auto / Full Auto (Omid, UAC-style): on Connect, FIRST
+        // quickly search the best endpoint for this network, save
+        // it into the field automatically, then connect with it.
+        // Manual endpoint search worked for him; Auto previously
+        // burned 6x45s balanced scans with no pinned endpoint.
+        if (chosen == "auto") {
+            LogBus.log(LogSource.SYSTEM,
+                "خودکار: اول جستجوی سریع بهترین اندپوینت برای این شبکه…")
+            runCatching { scanEndpointOnce("masque") }
+            val foundPeer = prefs.getString("aether_peer_masque", "") ?: ""
+            LogBus.log(LogSource.SYSTEM,
+                if (foundPeer.isNotBlank())
+                    "اندپوینت پیدا و خودکار در فیلد گذاشته شد: $foundPeer — حالا اتصال با همان"
+                else
+                    "اندپوینت سریع پیدا نشد؛ اتصال با تلاش‌های خودکار ادامه پیدا می‌کند")
+        }
         val attempts: List<Attempt> = buildList {
             when {
                 chosen == "auto" && engine == "psiphon" -> {
@@ -592,15 +609,18 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // while MASQUE H3 carried Psiphon DE fine
                     // before. For Psiphon output stay on proven
                     // MASQUE H3 (more SNIs, longer), NAT64 off.
-                    addAll(masqueAttempts("h2", 4, 60_000))
-                    addAll(masqueAttempts("h3", 8, 60_000))
+                    addAll(masqueAttempts("h3", 3, 35_000, "turbo"))
+                    addAll(masqueAttempts("h2", 4, 45_000))
                     add(Attempt("gool", sni, "h3", "balanced", 120_000, nat64 = "off"))
                     add(Attempt("wg", sni, "none", "balanced", 75_000,
                         freshPeer = true, noize = "aggressive"))
                 }
                 chosen == "auto" -> {
-                    addAll(masqueAttempts("h3", 6, 45_000))
-                    addAll(masqueAttempts("h2", 4, 60_000))
+                    // Same presets that connect manually, in order:
+                    // Fast (H3 turbo) -> Anti-DPI (H2+fragment) ->
+                    // Gool -> WireGuard -> Classic.
+                    addAll(masqueAttempts("h3", 3, 35_000, "turbo"))
+                    addAll(masqueAttempts("h2", 4, 45_000))
                     add(Attempt("gool", sni, "h3", "balanced", 120_000))
                     add(Attempt("gool", sni, "h3", "balanced", 120_000, nat64 = "off"))
                     add(Attempt("wg", sni, "none", "balanced", 75_000,
