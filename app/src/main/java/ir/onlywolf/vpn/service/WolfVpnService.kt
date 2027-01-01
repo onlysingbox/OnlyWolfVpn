@@ -579,18 +579,32 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         // explicit user pick is passed.
         val sni = SniCatalog.parse(prefs.getString("aether_sni", "") ?: "")
             .firstOrNull() ?: "chatgpt.com"
-        // Auto endpoint (always, no tap needed): drop the saved
-        // endpoint before connecting so Aether's own scan picks
-        // the best endpoint for THIS network (MCI/Irancell/WiFi)
-        // itself; the winner is saved back into the field by
-        // saveBestEndpoint. A saved endpoint from another network
-        // was the dead peer that blocked Irancell/WiFi.
-        run {
-            prefs.edit().remove("aether_peer_masque")
-                .remove("aether_peer_wg").apply()
+        // Auto endpoint = EXACTLY the manual Best MASQUE/WireGuard
+        // button (Omid 2027-01-01: manual finds it and connects,
+        // auto did not). The old auto path only deleted the saved
+        // peer and hoped Aether's connect scan would find one; it
+        // never ran the manual scan. Now Connect first runs the
+        // identical scanEndpointOnce() the button runs (same scan
+        // stages, transport, SNI and validation), which saves the
+        // winner into the field; the first matching attempt below
+        // then connects to that exact endpoint.
+        val autoScanProtocol =
+            if (chosen == "wg" || chosen == "gool-classic") "wg" else "masque"
+        var autoPeer: String? = null
+        if (prefs.getBoolean("aether_endpoint_auto", true)) {
+            LogBus.log(LogSource.SYSTEM,
+                "اندپوینت خودکار: مثل دکمه دستی بهترین ${protocolName(autoScanProtocol)} اسکن می‌شود…")
+            if (scanEndpointOnce(autoScanProtocol)) {
+                autoPeer = validPeer(prefs.getString(
+                    if (autoScanProtocol == "wg") "aether_peer_wg"
+                    else "aether_peer_masque", "") ?: "")
+            }
+            LogBus.log(LogSource.SYSTEM,
+                if (autoPeer != null)
+                    "✅ اندپوینت خودکار پیدا و در فیلد گذاشته شد: $autoPeer"
+                else
+                    "اندپوینت خودکار پیدا نشد؛ اتصال با اسکن تازه ادامه پیدا می‌کند")
         }
-        LogBus.log(LogSource.SYSTEM,
-            "اندپوینت خودکار: بهترین اندپوینت برای این شبکه خودش پیدا و ذخیره می‌شود")
         LogBus.log(LogSource.SYSTEM,
             "SNI: $sni")
         aetherPort = XrayConfig.AETHER_SOCKS_PORT
@@ -715,14 +729,24 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 registerIdentities(protocol)
             }
             val logBaseline = LogBus.lines.value
+            // First matching attempt uses the endpoint the auto
+            // scan just found (exactly what manual Best + Connect
+            // did); later attempts fresh-scan as before.
+            val peerForAttempt = autoPeer?.takeIf {
+                (autoScanProtocol == "masque" &&
+                    (protocol == "masque" || protocol == "gool")) ||
+                    (autoScanProtocol == "wg" &&
+                        (protocol == "wg" || protocol == "gool-classic"))
+            }
+            if (peerForAttempt != null) autoPeer = null
             aether = startAether(
                 protocol, attempt.scan, attempt.sni, attempt.transport,
                 fragment || attempt.forceFragment ||
                     protocol == "wg" || protocol == "gool-classic",
                 useFixedPeer = false,
-                quickReconnect = true,
+                quickReconnect = peerForAttempt == null,
                 noizeOverride = attempt.noize,
-                peerOverride = null,
+                peerOverride = peerForAttempt,
                 nat64Override = attempt.nat64,
             )
             // Aether's own validated line (incl. an IR WARP exit) is
