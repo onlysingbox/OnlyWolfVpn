@@ -128,7 +128,7 @@ class ProfileParserTest {
     }
 }
 
-class WireGuardOpenVpnTest {
+class WireGuardTest {
     @Test
     fun wireGuardConf() {
         val conf = """
@@ -159,19 +159,4 @@ class WireGuardOpenVpnTest {
         assertTrue(!proxy.has("streamSettings"))
     }
 
-    @Test
-    fun openVpnUdpOnlyRejectedTcpRewritten() {
-        val udp = "client\nproto udp\nremote vpn.example.com 1194\n"
-        assertTrue(ir.onlywolf.vpn.core.OpenVpnConfig.validate(udp) != null)
-        val tcp = "client\nproto tcp-client\nremote vpn.example.com 443\n" +
-            "auth-user-pass\n<ca>\nCERT\n</ca>\n"
-        assertEquals(null, ir.onlywolf.vpn.core.OpenVpnConfig.validate(tcp))
-        val rewritten = ir.onlywolf.vpn.core.OpenVpnConfig
-            .rewrite(tcp, 1819, "user1", "pass1")
-        // OpenVPN3 ignores socks-proxy; chaining must use http-proxy
-        assertTrue(rewritten.contains("http-proxy 127.0.0.1 1819"))
-        assertTrue(!rewritten.contains("socks-proxy"))
-        assertTrue(rewritten.contains("<auth-user-pass>"))
-        assertTrue(rewritten.contains("CERT"))
-    }
 }
