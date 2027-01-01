@@ -280,7 +280,15 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        (if (fa) "پروتکل: " else "Protocol: ") + aetherProtocol +
+                        (if (fa) "پروتکل: " else "Protocol: ") +
+                        (if (aetherProtocol == "auto") {
+                            val real = boxPrefs.getString(
+                                "aether_last_protocol", "") ?: ""
+                            if (real.isBlank()) "auto"
+                            else "auto ← " + real + " (" +
+                                (boxPrefs.getString(
+                                    "aether_last_transport", "") ?: "") + ")"
+                        } else aetherProtocol) +
                         (if (fa) " | ترنسپورت: " else " | Transport: ") + aetherTransport +
                         (if (fa) " | اسکن: " else " | Scan: ") + aetherScan + "
 " +

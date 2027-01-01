@@ -930,6 +930,8 @@ class WolfVpnService : VpnService() {
                             "بهترین SNI این شبکه: ${attempt.sni}")
                     }
                     lastProtocol = protocol
+                    prefs.edit().putString("aether_last_protocol", protocol)
+                        .putString("aether_last_transport", attempt.transport).apply()
                     LogBus.log(LogSource.SYSTEM,
                         "✅ وصل شد؛ جستجوی اندپوینت متوقف شد")
                     return true
@@ -1855,7 +1857,12 @@ class WolfVpnService : VpnService() {
                                 .map { it.text },
                             protocol,
                         )
-                        if (validated != null) { found = validated; break }
+                        if (validated != null) { found = validated
+                            prefs.edit().putString("aether_last_protocol",
+                                stage.protocolOverride ?: protocol)
+                                .putString("aether_last_transport",
+                                    stage.transport ?: transport).apply()
+                            break }
                         val nowMs = System.currentTimeMillis()
                         val ms = if (nowMs - lastProbeAt >= 700) {
                             lastProbeAt = nowMs
@@ -2089,6 +2096,7 @@ class WolfVpnService : VpnService() {
      *  over MASQUE H3 keeps 1400; Gool double-WG gets 1240. */
     private fun autoMtu(): Int {
         val mtu = when {
+            firstHopProxy != null && engine == "xray" -> 1280
             engine == "psiphon" -> 1280
             engine == "wireguard" -> 1200
             lastProtocol == "gool" || lastProtocol == "gool-classic" -> 1240

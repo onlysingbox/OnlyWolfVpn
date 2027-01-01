@@ -558,10 +558,17 @@ class ProxyBridge(
                 (FirstHopProxy.BRIDGE_PORT shr 8).toByte(),
                 FirstHopProxy.BRIDGE_PORT.toByte())); out.flush()
             client.soTimeout = 0
+            runCatching {
+                client.tcpNoDelay = true; upstream.tcpNoDelay = true
+                client.receiveBufferSize = 262_144
+                client.sendBufferSize = 262_144
+                upstream.receiveBufferSize = 262_144
+                upstream.sendBufferSize = 262_144
+            }
             val up = upstream
             val t = Thread {
                 runCatching {
-                    val buf = ByteArray(16_384)
+                    val buf = ByteArray(65_536)
                     while (true) {
                         val n = up.getInputStream().read(buf)
                         if (n < 0) break
@@ -570,7 +577,7 @@ class ProxyBridge(
                 }
                 runCatching { client.shutdownOutput() }
             }.apply { isDaemon = true; start() }
-            val buf = ByteArray(16_384)
+            val buf = ByteArray(65_536)
             while (true) {
                 val n = inp.read(buf)
                 if (n < 0) break
