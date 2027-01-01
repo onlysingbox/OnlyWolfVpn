@@ -1730,15 +1730,16 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 // when UDP/QUIC is throttled and the heavier "gfw"
                 // noize when "firewall" fails. The old scan was two
                 // short stages, one SNI, one noize, then gave up.
-                // Stage timeouts must cover Aether's own scan
-                // budget (turbo 45s): killing turbo at 15s on a
-                // slow Irancell link restarted hunting before
-                // deep verification could finish (log 2027-01-01:
+                // H2 balanced stays first exactly as before so
+                // MCI (where it works) is not regressed. Only the
+                // H3 turbo stage timeout covers Aether's own 45s
+                // scan budget: killing turbo at 15s on a slow
+                // Irancell link restarted hunting before deep
+                // verification could finish (log 2027-01-01:
                 // balanced 2100 candidates, no clean endpoint,
-                // then turbo). H2 also starts turbo (92
-                // candidates), not balanced (2100).
+                // then turbo).
                 val masqueStages = listOf(
-                    Stage("H2 turbo + فرگمنت (chatgpt.com)", "turbo", "firewall", null, 50_000, "h2", sniAt(0)),
+                    Stage("H2 + فرگمنت (chatgpt.com)", "balanced", "firewall", null, 25_000, "h2", sniAt(0)),
                     Stage("H3 turbo (chatgpt.com)", "turbo", "firewall", null, 50_000, "h3", sniAt(0)),
                     Stage("H2 + فرگمنت + نویز gfw", "balanced", "gfw", null, 30_000, "h2", sniAt(1)),
                     Stage("H3 balanced + نویز gfw", "balanced", "gfw", null, 30_000, "h3", sniAt(1)),
