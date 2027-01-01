@@ -3,7 +3,7 @@ package ir.onlywolf.vpn.core
 /** Parse the endpoint Aether actually validated from its log lines. */
 object EndpointParser {
     private val ipPort = Regex("""\b(\d{1,3}(?:\.\d{1,3}){3}:\d{1,5})\b""")
-    // IPv6 endpoint as Aether/UAC log it: [2606:4700::1]:443
+    // IPv6 endpoint as Aether log it: [2606:4700::1]:443
     private val ip6Port = Regex("""(\[[0-9a-fA-F:]+\]:\d{1,5})""")
 
     fun validPeer(raw: String): String? {

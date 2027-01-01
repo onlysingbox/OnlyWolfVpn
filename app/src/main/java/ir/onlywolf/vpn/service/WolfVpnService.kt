@@ -733,7 +733,7 @@ class WolfVpnService : VpnService() {
                     // H3 hunting stalls there while H2/TCP is the
                     // path that answers, so H2 goes first.
                     addAll(masqueAttempts("h2", 2, 60_000))
-                    // UAC on Irancell connected via IPv6 + H2
+                    // Aether on Irancell connected via IPv6 + H2
                     // (Omid 2027-01-01); IPv4 H2 above stays first
                     // so MCI is unchanged.
                     add(Attempt("masque", sni, "h2", "balanced", 60_000,
@@ -1743,7 +1743,7 @@ class WolfVpnService : VpnService() {
                 )
                 val sniPool = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "")
                 fun sniAt(i: Int) = sniPool.getOrElse(i) { sni }
-                // Irancell (UAC/Cluvex comparison): UAC tries H2 and
+                // Irancell: Aether tries H2 and
                 // H3 paths until one answers; Cluvex guide says H2
                 // when UDP/QUIC is throttled and the heavier "gfw"
                 // noize when "firewall" fails. The old scan was two
@@ -1757,20 +1757,20 @@ class WolfVpnService : VpnService() {
                 // balanced 2100 candidates, no clean endpoint,
                 // then turbo).
                 val masqueStagesBase = listOf(
-                    Stage("H2 + فرگمنت (chatgpt.com)", "balanced", "firewall", null, 25_000, "h2", sniAt(0)),
-                    // UAC SNI Spoofer on Irancell connected via
+                    Stage("H2 + فرگمنت (chatgpt.com)", "balanced", "firewall", null, 18_000, "h2", sniAt(0)),
+                    // Aether on Irancell connected via
                     // IPv6 + H2 (Omid 2027-01-01). Second stage:
                     // IPv4 H2 first keeps MCI exactly as before.
-                    Stage("IPv6 + H2 + فرگمنت (chatgpt.com)", "balanced", "firewall", null, 35_000, "h2", sniAt(0), ipVersion = 6),
+                    Stage("IPv6 + H2 + فرگمنت (chatgpt.com)", "balanced", "firewall", null, 25_000, "h2", sniAt(0), ipVersion = 6),
                     // Irancell: only WireGuard over MASQUE
                     // (Gool) worked in settings. Third stage, so
                     // MCI's working first stage is untouched.
-                    Stage("WireGuard روی MASQUE ـ IPv6 + H2", "balanced", "firewall", null, 60_000, "h2", sniAt(0), ipVersion = 6, protocolOverride = "gool"),
-                    Stage("WireGuard روی MASQUE ـ H3", "balanced", "firewall", null, 60_000, "h3", sniAt(0), protocolOverride = "gool"),
+                    Stage("WireGuard روی MASQUE ـ IPv6 + H2", "balanced", "firewall", null, 45_000, "h2", sniAt(0), ipVersion = 6, protocolOverride = "gool"),
+                    Stage("WireGuard روی MASQUE ـ H3", "balanced", "firewall", null, 45_000, "h3", sniAt(0), protocolOverride = "gool"),
                     Stage("H3 turbo (chatgpt.com)", "turbo", "firewall", null, 50_000, "h3", sniAt(0)),
-                    Stage("H2 + فرگمنت + نویز gfw", "balanced", "gfw", null, 30_000, "h2", sniAt(1)),
-                    Stage("H3 balanced + نویز gfw", "balanced", "gfw", null, 30_000, "h3", sniAt(1)),
-                    Stage("H2 ironclad + نویز gfw", "ironclad", "gfw", null, 60_000, "h2", sniAt(2)),
+                    Stage("H2 + فرگمنت + نویز gfw", "balanced", "gfw", null, 25_000, "h2", sniAt(1)),
+                    Stage("H3 balanced + نویز gfw", "balanced", "gfw", null, 25_000, "h3", sniAt(1)),
+                    Stage("H2 ironclad + نویز gfw", "ironclad", "gfw", null, 45_000, "h2", sniAt(2)),
                 )
                 val operator = detectOperator()
                 LogBus.log(LogSource.SYSTEM,
@@ -1857,7 +1857,7 @@ class WolfVpnService : VpnService() {
                         )
                         if (validated != null) { found = validated; break }
                         val nowMs = System.currentTimeMillis()
-                        val ms = if (nowMs - lastProbeAt >= 1_500) {
+                        val ms = if (nowMs - lastProbeAt >= 700) {
                             lastProbeAt = nowMs
                             SocksProbe.probe(SCAN_SOCKS_PORT, timeoutMs = 500)
                         } else null
@@ -1868,7 +1868,7 @@ class WolfVpnService : VpnService() {
                             }
                             break
                         }
-                        delay(250)
+                        delay(100)
                     }
                     if (!(found != null && keepAliveOnSuccess)) {
                         scanProcess?.stop(); scanProcess = null
