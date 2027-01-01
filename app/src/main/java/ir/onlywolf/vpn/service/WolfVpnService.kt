@@ -18,7 +18,6 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.net.wifi.WifiManager
-import android.telephony.TelephonyManager
 import android.content.Context
 import ir.onlywolf.vpn.MainActivity
 import ir.onlywolf.vpn.R
@@ -725,20 +724,18 @@ class WolfVpnService : VpnService() {
     }
 
     /**
-     * Aether first-hop stage.
+     * Aether first-hop stage: plain CluvexStudio Aether, nothing else.
      *
-     * Fixes from Omid's log (build 103): WireGuard DID validate
-     * (188.114.99.210:1180, exit 104.28.246.161 IR via EVN, warp=on)
-     * and then exited code=143 — our own stop after the stability
-     * probe failed. An IR-geolocated WARP exit is still a working
-     * tunnel, so a validated Aether log line is now accepted as
-     * proof and the stability probe can never kill it alone.
-     * Anti-DPI (MASQUE H2) previously waited up to 300s (ironclad)
-     * on the first SNI with a pinned H3 endpoint; attempts are now
-     * short, fresh-scanned, fragment-forced, and fall back to the
-     * proven MASQUE H3 before other protocols.
+     * PattNG (patterniha) is a separate Android client that embeds
+     * this same CluvexStudio core; this app never shipped PattNG
+     * code. What broke connections was our own wrapper layer around
+     * the core (separate endpoint pre-scan, operator path matrix,
+     * SNI rotation, pinned peers). All of that is deleted: ONE
+     * Aether process runs with CluvexStudio's own flags, Aether
+     * itself scans for a gateway that passes real traffic, and it
+     * reconnects on its own. Auto tries the CluvexStudio protocols
+     * in order: MASQUE, WireGuard, Gool, Gool Classic.
      */
-
     private suspend fun startAetherStage(
         prefs: android.content.SharedPreferences,
     ): Boolean {
@@ -749,438 +746,75 @@ class WolfVpnService : VpnService() {
         val transport = prefs.getString("aether_transport", "auto")
             ?.takeIf { it in listOf("auto", "h2", "h3", "none") } ?: "auto"
         val fragment = prefs.getBoolean("aether_fragment", false)
-        // User pick first, then the curated healthy catalog. Legacy
-        // installs may hold a whole reordered list; its first entry
-        // is the remembered winner and stays first.
-        // CluvexStudio Aether rotates its own default SNI list when
-        // --masque-sni is omitted; forcing one name (chatgpt.com)
-        // broke networks where that name is filtered. Only an
-        // explicit user pick is passed.
-        // Good builds 106-115 rotated the SNI pool across attempts
-        // (user pick / chatgpt.com first). Pinning every attempt to
-        // one SNI broke Aether where that name is filtered.
-        val sniPool = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "")
-        val sni = sniPool.first()
-        // Auto endpoint = EXACTLY the manual Best MASQUE/WireGuard
-        // button (Omid 2027-01-01: manual finds it and connects,
-        // auto did not). The old auto path only deleted the saved
-        // peer and hoped Aether's connect scan would find one; it
-        // never ran the manual scan. Now Connect first runs the
-        // identical scanEndpointOnce() the button runs (same scan
-        // stages, transport, SNI and validation), which saves the
-        // winner into the field; the first matching attempt below
-        // then connects to that exact endpoint.
-        // WireGuard same as MASQUE (Omid 2027-01-01): auto finds
-        // the endpoint for the chosen protocol family and places
-        // it visibly in its field (MASQUE or WireGuard).
-        val autoScanProtocol =
-            if (chosen == "wg" || chosen == "gool-classic") "wg" else "masque"
-        var autoPeer: String? = null
-        if (prefs.getBoolean("aether_endpoint_auto", true)) {
-            // Only the protocol this connection needs is scanned.
-            // Scanning the other field too burned up to another
-            // minute before connecting (Omid 2027-01-01: once an
-            // endpoint is found and connected, stop searching).
-            // The manual buttons still scan either field on demand.
-            // Auto endpoint MUST actually search on Connect
-            // (Omid 2027-01-01: auto does not work). The saved-peer
-            // shortcut never scanned: it reused a stale endpoint
-            // from a previous network and announced it as found.
-            // Only an endpoint already found AND connected in this
-            // session is reused (no repeated search until manual
-            // disconnect + reconnect, as he asked).
-            if (sessionEndpoint != null &&
-                sessionEndpointProtocol == autoScanProtocol) {
-                autoPeer = sessionEndpoint
-                LogBus.log(LogSource.SYSTEM,
-                    "اندپوینت این اتصال قبلاً پیدا شده: $autoPeer؛ جستجوی تکراری انجام نمی‌شود تا قطع و وصل دستی")
-            } else {
-                LogBus.log(LogSource.SYSTEM,
-                    "اندپوینت خودکار: مثل دکمه دستی بهترین ${protocolName(autoScanProtocol)} اسکن می‌شود…")
-                // The scan process IS a connected Aether tunnel.
-                // Killing it and reconnecting pinned to the found
-                // endpoint (often with a different transport than
-                // the stage that found it) is why the endpoint was
-                // found but Psiphon/Tor then never connected.
-                // Good builds kept ONE Aether process: adopt the
-                // scan tunnel itself as the first hop.
-                val adoptScan = chosen == "auto" ||
-                    chosen == autoScanProtocol
-                val ok = scanEndpointOnce(autoScanProtocol, quick = true,
-                    keepAliveOnSuccess = adoptScan)
-                autoPeer = if (ok) validPeer(prefs.getString(
-                    if (autoScanProtocol == "wg") "aether_peer_wg"
-                    else "aether_peer_masque", "") ?: "") else null
-                if (autoPeer != null) {
-                    sessionEndpoint = autoPeer
-                    sessionEndpointProtocol = autoScanProtocol
-                }
-                if (ok && adoptScan && scanProcess?.isAlive == true) {
-                    val probeMs = SocksProbe.probe(
-                        SCAN_SOCKS_PORT, timeoutMs = 8_000)
-                    // Adopt ONLY with real traffic. Accepting a
-                    // merely-validated scan tunnel (if(true) before)
-                    // showed Aether connected on Irancell AND MCI
-                    // while every output (Tor/Psiphon/Xray/WireGuard)
-                    // failed through it. The probe now resolves DNS
-                    // inside the tunnel, so a failure here is a
-                    // tunnel that does not carry data: kill it and
-                    // let the normal attempts try other
-                    // protocols/transports fresh.
-                    if (probeMs != null) {
-                        currentAetherPath = lastScanPath
-                        aether = scanProcess; scanProcess = null
-                        aetherPort = SCAN_SOCKS_PORT
-                        lastProtocol = prefs.getString(
-                            "aether_last_protocol", autoScanProtocol)
-                            ?: autoScanProtocol
-                        LogBus.log(LogSource.SYSTEM,
-                            "✅ اندپوینت پیدا شد و همان تونل اسکن هاپ اول ماند: " +
-                                "$autoPeer (SOCKS $SCAN_SOCKS_PORT" +
-                                (probeMs?.let { ", ترافیک واقعی ${it}ms" } ?: "") +
-                                ")؛ خروجی از داخل همین اتر وصل می‌شود")
-                        _endpointScan.value = EndpointScanState(
-                            running = false, protocol = autoScanProtocol,
-                            endpoint = autoPeer ?: "",
-                            message = "✅ اندپوینت پیدا شد و در فیلدش گذاشته شد: $autoPeer",
-                        )
-                        return true
-                    }
-                    LogBus.log(LogSource.SYSTEM,
-                        "تونل اسکن ترافیک واقعی نداشت؛ قبول نیست، تلاش‌های عادی با مسیرهای دیگر ادامه پیدا می‌کند")
-                    scanProcess?.stop(); scanProcess = null
-                    autoPeer = null
-                    sessionEndpoint = null; sessionEndpointProtocol = null
-                }
-            }
-            LogBus.log(LogSource.SYSTEM,
-                if (autoPeer != null)
-                    "✅ اندپوینت ${protocolName(autoScanProtocol)} پیدا شد و در فیلدش گذاشته شد: $autoPeer؛ جستجو متوقف شد و اتصال شروع می‌شود"
-                else
-                    "اندپوینت ${protocolName(autoScanProtocol)} پیدا نشد")
-            LogBus.log(LogSource.SYSTEM,
-                if (autoPeer != null)
-                    "✅ اندپوینت خودکار پیدا و در فیلد گذاشته شد: $autoPeer"
-                else
-                    "اندپوینت خودکار پیدا نشد؛ اتصال با اسکن تازه ادامه پیدا می‌کند")
-            // Announce in Settings/Input endpoint card too, with
-            // the endpoint visible in its MASQUE/WireGuard field.
-            _endpointScan.value = EndpointScanState(
-                running = false, protocol = autoScanProtocol,
-                endpoint = autoPeer ?: "",
-                message = if (autoPeer != null)
-                    "✅ اندپوینت ${protocolName(autoScanProtocol)} پیدا شد و در فیلدش گذاشته شد: $autoPeer"
-                else
-                    "اندپوینت ${protocolName(autoScanProtocol)} پیدا نشد؛ اتصال با اسکن تازه ادامه دارد",
-            )
-        }
-        LogBus.log(LogSource.SYSTEM,
-            "SNI: $sni")
+        val sni = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "")
+            .firstOrNull() ?: "chatgpt.com"
         aetherPort = XrayConfig.AETHER_SOCKS_PORT
-
-        data class Attempt(
-            val protocol: String, val sni: String, val transport: String,
-            val scan: String, val timeoutMs: Long,
-            val freshPeer: Boolean = false,
-            val noize: String? = null, val peer: String? = null,
-            val forceFragment: Boolean = false,
-            val nat64: String? = null,
-            val ipVersion: Int = 4,
-        )
-        fun masqueAttempts(tr: String, count: Int, timeout: Long,
-            scanMode: String = "balanced") =
-            sniPool.take(count).map {
-                Attempt("masque", it, tr, scanMode, timeout,
-                    freshPeer = true, forceFragment = tr == "h2")
-            }
-        // CluvexStudio Aether way (Omid 2027-01-01): ONE Aether
-        // process, no parallel race, no separate pre-scan, no
-        // pinned endpoint. Aether itself scans, validates real
-        // traffic, picks the best endpoint for this network and
-        // reconnects on its own. Endpoint is fully automatic.
-        val operator = detectOperator()
         LogBus.log(LogSource.SYSTEM,
-            "اپراتور شناسایی‌شده: " + when (operator) {
-                "irancell" -> "ایرانسل؛ همه مسیرها بررسی می‌شوند، اول MASQUE با H2"
-                "mci" -> "همراه اول؛ ترتیب قبلی"
-                else -> "نامشخص/وای‌فای؛ ترتیب قبلی"
-            })
-        val attempts: List<Attempt> = buildList {
-            when {
-                chosen == "auto" && engine == "psiphon" -> {
-                    // Irancell auto must check ALL paths correctly,
-                    // not only WireGuard-over-MASQUE (Omid
-                    // 2027-01-01): Psiphon crosses plain MASQUE
-                    // (proven build 111), so MASQUE H2/H3 go first
-                    // and Gool is still checked after, below.
+            "اتر CluvexStudio مستقیم اجرا می‌شود؛ اسکن اندپوینت با خود اتر است، SNI=$sni")
 
-                    // Regression 107/108: Auto could land on
-                    // Gool+NAT64-auto, which Psiphon cannot cross,
-                    // while MASQUE H3 carried Psiphon DE fine
-                    // before. For Psiphon output stay on proven
-                    // MASQUE H3 (more SNIs, longer), NAT64 off.
-                    // Irancell + Psiphon (Omid log 2027-01-01):
-                    // H3 hunting stalls there while H2/TCP is the
-                    // path that answers, so H2 goes first THERE.
-                    // On MCI plain MASQUE H3 is the proven Psiphon
-                    // path (good builds 111-115); H2-first on every
-                    // operator made Aether connect while Psiphon
-                    // never crossed (Omid 2027-01-01).
-                    if (operator == "irancell") {
-                        add(Attempt("masque", sni, "h2", "balanced", 60_000,
-                            freshPeer = true, forceFragment = true, ipVersion = 6))
-                        addAll(masqueAttempts("h2", 2, 60_000))
-                    } else {
-                        addAll(masqueAttempts("h3", 4, 60_000, "balanced"))
-                        addAll(masqueAttempts("h2", 2, 60_000))
-                    }
-                    // Irancell settings: only WireGuard over
-                    // MASQUE (Gool) worked (Omid 2027-01-01).
-                    add(Attempt("gool", sni, "h2", "balanced", 90_000,
-                        freshPeer = true, forceFragment = true,
-                        nat64 = "off", ipVersion = 6))
-                    add(Attempt("gool", sni, "h2", "balanced", 90_000,
-                        freshPeer = true, forceFragment = true,
-                        nat64 = "off"))
-                    addAll(masqueAttempts("h3", 6, 60_000, "balanced"))
-                    add(Attempt("gool", sni, "h3", "balanced", 120_000, freshPeer = true, nat64 = "off"))
-                    add(Attempt("wg", sni, "none", "balanced", 75_000,
-                        freshPeer = true, noize = "aggressive"))
-                }
-                chosen == "auto" -> {
-                    if (operator == "irancell") {
-                        // Plain MASQUE first (IPv6+H2 is the path
-                        // that answered on Irancell), Gool after:
-                        // outputs (Xray/Tor/WireGuard) cross plain
-                        // MASQUE, but through Gool's double tunnel
-                        // Aether showed connected while no output
-                        // ever crossed (Omid 2027-01-01).
-                        add(Attempt("masque", sni, "h2", "balanced", 60_000,
-                            freshPeer = true, forceFragment = true, ipVersion = 6))
-                        addAll(masqueAttempts("h2", 2, 60_000))
-                        add(Attempt("gool", sni, "h2", "balanced", 90_000,
-                            freshPeer = true, forceFragment = true,
-                            nat64 = "off", ipVersion = 6))
-                        add(Attempt("gool", sni, "h2", "balanced", 90_000,
-                            freshPeer = true, forceFragment = true,
-                            nat64 = "off"))
-                    }
-                    // Same presets that connect manually, in order:
-                    // Fast (H3 turbo) -> Anti-DPI (H2+fragment) ->
-                    // Gool -> WireGuard -> Classic.
-                    addAll(masqueAttempts("h3", 6, 60_000, "balanced"))
-                    addAll(masqueAttempts("h2", 2, 60_000))
-                    add(Attempt("gool", sni, "h3", "balanced", 120_000, freshPeer = true))
-                    add(Attempt("gool", sni, "h3", "balanced", 120_000, freshPeer = true, nat64 = "off"))
-                    add(Attempt("wg", sni, "none", "balanced", 75_000,
-                        freshPeer = true, noize = "aggressive"))
-                    add(Attempt("gool-classic", sni, "none", "balanced",
-                        120_000, freshPeer = true, noize = "aggressive"))
-                }
-                chosen == "masque" && transport == "h2" -> {
-                    // Anti-DPI log (build 103): H2 TCP to a forced
-                    // peer 162.159.198.2:443 with fragmented
-                    // ClientHello never validated. So: proven H3
-                    // first with SNI rotation, then H2 across
-                    // several SNIs AND seed endpoints with a longer
-                    // 60s window each (fresh scan, no pinned peer).
-                    addAll(masqueAttempts("h3", 4, 60_000))
-                    addAll(masqueAttempts("h2", 4, 60_000))
-                    if (fallback) {
-                        add(Attempt("gool", sni, "h3", "balanced", 120_000, freshPeer = true))
-                        add(Attempt("wg", sni, "none", "balanced", 75_000,
-                            freshPeer = true, noize = "aggressive"))
-                    }
-                }
-                chosen == "masque" -> {
+        val protocols = when {
+            chosen == "auto" ->
+                listOf("masque", "wg", "gool", "gool-classic")
+            fallback ->
+                (listOf(chosen) + listOf("masque", "wg", "gool", "gool-classic"))
+                    .distinct()
+            else -> listOf(chosen)
+        }
+        // (protocol, transport) runs, one Aether process at a time.
+        // Auto transport = CluvexStudio default (MASQUE H3); if that
+        // carries no traffic, one H2+fragment run (the guide's path
+        // for UDP-throttled networks), then the next protocol.
+        val runs = buildList {
+            for (protocol in protocols) {
+                if (protocol == "masque" || protocol == "gool") {
                     if (transport == "auto") {
-                        // Auto transport: H3 first, H2+fragment next.
-                        addAll(masqueAttempts("h3", 4, 60_000))
-                        addAll(masqueAttempts("h2", 4, 60_000))
+                        add(protocol to "h3")
+                        add(protocol to "h2")
                     } else {
-                        addAll(masqueAttempts(
-                            if (transport == "none") "h3" else transport, 1, 90_000))
+                        add(protocol to transport)
                     }
-                    // Fast mode (MASQUE H3 + turbo) must stay MASQUE:
-                    // falling back to Gool silently applied the
-                    // user's NAT64 setting and showed Connected with
-                    // no traffic. Other MASQUE modes may fall back,
-                    // Gool first with NAT64 off if NAT64 breaks it.
-                    val fastMode = transport == "h3" && scanPref == "turbo"
-                    if (fallback && !fastMode) {
-                        add(Attempt("gool", sni, "h3", "balanced", 120_000, freshPeer = true))
-                        add(Attempt("gool", sni, "h3", "balanced", 120_000,
-                            freshPeer = true, nat64 = "off"))
-                        add(Attempt("wg", sni, "none", "balanced", 75_000,
-                            freshPeer = true, noize = "aggressive"))
-                    }
-                }
-                chosen == "wg" -> {
-                    // Fresh scans + aggressive noize + DNS/NTP ports
-                    // Aether's own scan does not try. No pinned dead
-                    // endpoint, no 180s waits.
-                    // First attempt uses the endpoint just found
-                    // on Connect; later attempts fresh-scan.
-                    add(Attempt("wg", sni, "none", "balanced", 75_000,
-                        freshPeer = true, noize = "aggressive"))
-                    add(Attempt("wg", sni, "none", "balanced", 75_000,
-                        freshPeer = true, noize = "aggressive", ipVersion = 6))
-                    add(Attempt("wg", sni, "none", "thorough", 90_000,
-                        freshPeer = true, noize = "aggressive"))
-                    if (fallback) {
-                        addAll(masqueAttempts("h3", 1, 90_000))
-                        add(Attempt("gool", sni, "h3", "balanced", 120_000, freshPeer = true))
-                    }
-                }
-                else -> {
-                    add(Attempt(chosen, sni, transport, scan, 150_000,
-                        freshPeer = true,
-                        noize = if (chosen == "gool-classic") "aggressive" else null))
-                    add(Attempt(chosen, sni, transport, "thorough", 150_000,
-                        freshPeer = true,
-                        noize = if (chosen == "gool-classic") "aggressive" else null))
-                    if (fallback) addAll(masqueAttempts("h3", 1, 90_000))
+                } else {
+                    add(protocol to "none")
                 }
             }
         }
-        val liveAttempts = attempts.filter {
-            "${it.protocol}/${it.transport}/${it.ipVersion}" !in failedAetherPaths
-        }.ifEmpty {
-            // Every path already failed once: start over rather
-            // than never trying again.
-            failedAetherPaths.clear(); attempts
-        }
-        for ((index, attempt) in liveAttempts.withIndex()) {
-            val protocol = attempt.protocol
+        for ((index, run) in runs.withIndex()) {
+            val (protocol, runTransport) = run
             LogBus.log(LogSource.SYSTEM,
-                "تلاش Aether ${index + 1}/${liveAttempts.size}: " +
-                    "${protocolName(protocol)} اسکن=${attempt.scan} " +
-                    "SNI=${attempt.sni} ترنسپورت=${attempt.transport.uppercase()}" +
-                    if (fragment && attempt.transport == "h2") " + Fragment" else "")
+                "تلاش Aether ${index + 1}/${runs.size}: " +
+                    "${protocolName(protocol)} اسکن=$scan " +
+                    "ترنسپورت=${runTransport.uppercase()}")
             if (protocol != "masque" && !identityExists(protocol)) {
                 registerIdentities(protocol)
             }
-            val logBaseline = LogBus.lines.value
-            // First matching attempt uses the endpoint the auto
-            // scan just found (exactly what manual Best + Connect
-            // did); later attempts fresh-scan as before.
-            val peerForAttempt = autoPeer?.takeIf {
-                (autoScanProtocol == "masque" &&
-                    (protocol == "masque" || protocol == "gool")) ||
-                    (autoScanProtocol == "wg" &&
-                        (protocol == "wg" || protocol == "gool-classic"))
-            }
-            if (peerForAttempt != null) autoPeer = null
             aether = startAether(
-                protocol, attempt.scan, attempt.sni, attempt.transport,
-                fragment || attempt.forceFragment ||
+                protocol, scan, sni, runTransport,
+                fragment || runTransport == "h2" ||
                     protocol == "wg" || protocol == "gool-classic",
-                useFixedPeer = peerForAttempt == null && !attempt.freshPeer,
-                quickReconnect = if (attempt.freshPeer) false else null,
-                noizeOverride = attempt.noize,
-                peerOverride = peerForAttempt,
-                nat64Override = attempt.nat64,
-                ipVersion = attempt.ipVersion,
+                useFixedPeer = false,
+                quickReconnect = true,
             )
-            // Aether's own validated line (incl. an IR WARP exit) is
-            // proof the tunnel carries data.
-            val validated = {
-                scanLines(logBaseline).any {
-                    it.source == LogSource.AETHER &&
-                        ("tunnel validated" in it.text ||
-                            "warp=on" in it.text || "warp on" in it.text)
-                }
-            }
-            val earlyAbort = {
-                val lines = scanLines(logBaseline)
-                    .filter { it.source == LogSource.AETHER }
-                ((protocol == "gool" || protocol == "gool-classic") &&
-                    lines.count { "registration retry" in it.text } >= 3) ||
-                    (protocol == "wg" &&
-                        lines.count { "tunnel considered dead" in it.text } >= 2)
-            }
             val trafficOk = awaitTraffic(
-                XrayConfig.AETHER_SOCKS_PORT,
-                // Saved/found peer: connect is fast or it is dead on
-                // this network; cap it so a stale peer cannot burn
-                // the full attempt window before fresh scanning.
-                if (peerForAttempt != null)
-                    minOf(attempt.timeoutMs, 30_000L)
-                else attempt.timeoutMs,
-                earlyAbort = earlyAbort,
+                XrayConfig.AETHER_SOCKS_PORT, 120_000,
             ) { aether?.isAlive == true }
-            if (trafficOk) {
-                // Real traffic is mandatory: a validated log line
-                // (e.g. Gool's outer MASQUE warp=on while the inner
-                // NAT64 hop is dead) must NOT show Connected with
-                // no internet. SocksProbe accepts any HTTP answer
-                // incl. plain HTTP, so an IR WARP exit still passes.
-                // Stability: retry the probe, but NEVER kill a
-                // validated, still-alive tunnel on probe failure.
-                var stableMs: Long? = null
-                repeat(3) {
-                    if (stableMs == null && aether?.isAlive == true) {
-                        stableMs = SocksProbe.probe(
-                            XrayConfig.AETHER_SOCKS_PORT, timeoutMs = 8_000)
-                        if (stableMs == null) delay(2_000)
-                    }
-                }
-                if (aether?.isAlive == true && stableMs != null) {
-                    LogBus.log(LogSource.SYSTEM,
-                        "Aether با پروتکل ${protocolName(protocol)} وصل شد" +
-                            " و پایدار است (${stableMs}ms)")
-                    saveBestEndpoint(protocol)
-                    sessionEndpoint = validPeer(prefs.getString(
-                        if (protocol == "wg" || protocol == "gool-classic")
-                            "aether_peer_wg" else "aether_peer_masque", "") ?: "")
-                        ?: sessionEndpoint
-                    sessionEndpointProtocol =
-                        if (protocol == "wg" || protocol == "gool-classic") "wg" else "masque"
-                    if (protocol == "masque") {
-                        // Remember the winner WITHOUT overwriting the
-                        // user's own SNI pick in the UI.
-                        prefs.edit()
-                            .putString("aether_best_sni", attempt.sni).apply()
-                        LogBus.log(LogSource.SYSTEM,
-                            "بهترین SNI این شبکه: ${attempt.sni}")
-                    }
-                    lastProtocol = protocol
-                    currentAetherPath =
-                        "$protocol/${attempt.transport}/${attempt.ipVersion}"
-                    prefs.edit().putString("aether_last_protocol", protocol)
-                        .putString("aether_last_transport", attempt.transport).apply()
-                    LogBus.log(LogSource.SYSTEM,
-                        "✅ وصل شد؛ جستجوی اندپوینت متوقف شد")
-                    return true
-                }
+            if (trafficOk && aether?.isAlive == true) {
                 LogBus.log(LogSource.SYSTEM,
-                    "تونل ${protocolName(protocol)} واقعاً قطع شد؛ تلاش بعدی")
-            } else if (engine == "psiphon" && protocol == "masque" &&
-                validated() && aether?.isAlive == true) {
-                // Pre-108 behaviour that carried Psiphon DE: a
-                // validated MASQUE tunnel is accepted even if the
-                // HTTP probe destinations are blocked; Psiphon
-                // itself is traffic-tested next.
-                LogBus.log(LogSource.SYSTEM,
-                    "Aether MASQUE validated شد؛ برای سایفون قبول است و تست ترافیک روی خود سایفون انجام می‌شود")
+                    "Aether با پروتکل ${protocolName(protocol)} وصل شد و ترافیک واقعی رد می‌شود")
+                saveBestEndpoint(protocol)
                 lastProtocol = protocol
-                currentAetherPath =
-                    "$protocol/${attempt.transport}/${attempt.ipVersion}"
-                return true
-            } else {
-                if (validated()) LogBus.log(LogSource.SYSTEM,
-                    "Aether در لاگ validated شد ولی تست ترافیک واقعی رد شد؛ " +
-                        "این اتصال قبول نیست (اینترنت ندارد) و تلاش بعدی انجام می‌شود")
+                currentAetherPath = "$protocol/$runTransport/4"
+                prefs.edit().putString("aether_last_protocol", protocol)
+                    .putString("aether_last_transport", runTransport).apply()
                 LogBus.log(LogSource.SYSTEM,
-                    "پروتکل ${protocolName(protocol)} جواب نداد" +
-                        if (index < liveAttempts.lastIndex) "؛ تلاش بعدی…" else "")
+                    "✅ وصل شد؛ جستجوی اندپوینت متوقف شد")
+                return true
             }
+            LogBus.log(LogSource.SYSTEM,
+                "پروتکل ${protocolName(protocol)} ترافیک واقعی نداشت" +
+                    if (index < runs.lastIndex) "؛ تلاش بعدی…" else "")
             aether?.stop(); aether = null
             delay(1_000)
         }
-        // Every attempt failed: the pinned session endpoint is dead
-        // on this network. Clear it so recovery/retry fresh-scans
-        // instead of reusing it forever (stuck TUN/reconnecting).
         sessionEndpoint = null; sessionEndpointProtocol = null
         return false
     }
@@ -1795,27 +1429,6 @@ class WolfVpnService : VpnService() {
         }
     }
 
-    /** Auto-detect operator: Irancell (43235) vs MCI (43211).
-     *  No permission needed for operator name/code. Unknown/Wi-Fi
-     *  keeps the existing MCI-proven order. */
-    private fun detectOperator(): String {
-        return try {
-            val tm = getSystemService(Context.TELEPHONY_SERVICE)
-                as? TelephonyManager ?: return "unknown"
-            val code = tm.networkOperator.orEmpty() +
-                " " + tm.simOperator.orEmpty()
-            val name = (tm.networkOperatorName.orEmpty() + " " +
-                tm.simOperatorName.orEmpty()).lowercase()
-            when {
-                "43235" in code || "irancell" in name ||
-                    "mtn" in name || "ایرانسل" in name -> "irancell"
-                "43211" in code || "mci" in name ||
-                    "hamrah" in name || "همراه" in name -> "mci"
-                else -> "unknown"
-            }
-        } catch (e: Exception) { "unknown" }
-    }
-
     private fun identityExists(protocol: String): Boolean {
         // ALL required identity files must exist. The old any() check
         // saw the (working) MASQUE identity and skipped Gool
@@ -1941,343 +1554,107 @@ class WolfVpnService : VpnService() {
         }
     }
 
+    /**
+     * Manual Best Endpoint: one plain CluvexStudio Aether run on a
+     * side port (MASQUE default, then H2+fragment; WireGuard IPv4,
+     * then IPv6). No stage matrix, no seed endpoints, no operator
+     * ordering. The endpoint Aether itself chose is saved into its
+     * field. Connect does not use this; Aether scans itself there.
+     */
     private suspend fun scanEndpointOnce(
-        protocol: String, phase: String? = null, quick: Boolean = false,
-        keepAliveOnSuccess: Boolean = false,
+        protocol: String, phase: String? = null,
     ): Boolean {
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
-        val scan = if (protocol == "wg") "thorough" else "ironclad"
-        val sni = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "").firstOrNull() ?: "chatgpt.com"
-        // Quick (Auto-on-connect) scan is explicit MASQUE H3 like
-        // Fast mode; transport=auto left Aether on its default with
-        // no opener, unlike the manual modes that connect.
-        val transport = if (quick) "h3" else prefs.getString("aether_transport", "auto")
-            ?.takeIf { it in listOf("auto", "h2", "h3", "none") } ?: "auto"
-        val fragment = prefs.getBoolean("aether_fragment", false) || protocol == "wg"
+        val sni = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "")
+            .firstOrNull() ?: "chatgpt.com"
+        val fragment = prefs.getBoolean("aether_fragment", false) ||
+            protocol == "wg"
         _endpointScan.value = EndpointScanState(
             running = true, protocol = protocol,
-            message = (if (phase != null) "$phase\n" else "") + "در حال اسکن ${protocolName(protocol)} برای بهترین اندپوینت… ($scan، ممکن است چند دقیقه طول بکشد)",
+            message = (if (phase != null) "$phase
+" else "") +
+                "در حال اسکن ${protocolName(protocol)} با خود اتر CluvexStudio…",
         )
-        LogBus.log(LogSource.SYSTEM, "Find Best Endpoint: شروع اسکن ${protocolName(protocol)}")
-        var keepScanAlive = false
-        run {
-            val startedAt = System.currentTimeMillis()
-            val logBaseline = LogBus.lines.value
-            try {
-                if (!identityExists(protocol)) {
-                    _endpointScan.value = _endpointScan.value.copy(
-                        message = "هویت ${protocolName(protocol)} هنوز ثبت نشده؛ اول ثبت‌نام با فرگمنت TLS انجام می‌شود…",
-                    )
-                    LogBus.log(
-                        LogSource.SYSTEM,
-                        "Find Best Endpoint: هویت ${protocolName(protocol)} نیست؛ ثبت‌نام WARP با --fragment",
-                    )
-                    registerIdentities(protocol)
-                }
-                // WireGuard: sequential stages, not one attempt.
-                // Aether's own scan tries ~54 UDP ports (2408, 500,
-                // 1701, 4500, ...) but NOT 53/123/443, so forced-peer
-                // stages cover those on known WARP seed IPs. Scan
-                // mode and noize profile also vary per stage.
-                data class Stage(
-                    val label: String, val scan: String,
-                    val noize: String?, val peer: String?,
-                    val timeoutMs: Long,
-                    val transport: String? = null,
-                    val sniOverride: String? = null,
-                    val ipVersion: Int = 4,
-                    val protocolOverride: String? = null,
-                )
-                val sniPool = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "")
-                fun sniAt(i: Int) = sniPool.getOrElse(i) { sni }
-                // Irancell: Aether tries H2 and
-                // H3 paths until one answers; Cluvex guide says H2
-                // when UDP/QUIC is throttled and the heavier "gfw"
-                // noize when "firewall" fails. The old scan was two
-                // short stages, one SNI, one noize, then gave up.
-                // H2 balanced stays first exactly as before so
-                // MCI (where it works) is not regressed. Only the
-                // H3 turbo stage timeout covers Aether's own 45s
-                // scan budget: killing turbo at 15s on a slow
-                // Irancell link restarted hunting before deep
-                // verification could finish (log 2027-01-01:
-                // balanced 2100 candidates, no clean endpoint,
-                // then turbo).
-                val masqueStagesBase = listOf(
-                    Stage("H2 + فرگمنت (chatgpt.com)", "balanced", "firewall", null, 18_000, "h2", sniAt(0)),
-                    // Aether on Irancell connected via
-                    // IPv6 + H2 (Omid 2027-01-01). Second stage:
-                    // IPv4 H2 first keeps MCI exactly as before.
-                    Stage("IPv6 + H2 + فرگمنت (chatgpt.com)", "balanced", "firewall", null, 25_000, "h2", sniAt(0), ipVersion = 6),
-                    // Irancell: only WireGuard over MASQUE
-                    // (Gool) worked in settings. Third stage, so
-                    // MCI's working first stage is untouched.
-                    Stage("WireGuard روی MASQUE ـ IPv6 + H2", "balanced", "firewall", null, 45_000, "h2", sniAt(0), ipVersion = 6, protocolOverride = "gool"),
-                    Stage("WireGuard روی MASQUE ـ H3", "balanced", "firewall", null, 45_000, "h3", sniAt(0), protocolOverride = "gool"),
-                    Stage("H3 turbo (chatgpt.com)", "turbo", "firewall", null, 50_000, "h3", sniAt(0)),
-                    Stage("H2 + فرگمنت + نویز gfw", "balanced", "gfw", null, 25_000, "h2", sniAt(1)),
-                    Stage("H3 balanced + نویز gfw", "balanced", "gfw", null, 25_000, "h3", sniAt(1)),
-                    Stage("H2 ironclad + نویز gfw", "ironclad", "gfw", null, 45_000, "h2", sniAt(2)),
-                    // Expanded Iran-filtering ranges, LAST so the
-                    // fast proven path is untouched (expanding the
-                    // early scan broke it in build 132). Seeds are
-                    // Aether's own documented MASQUE ranges:
-                    // DoH 162.159.36/46, WARP+ 162.159.199,
-                    // 162.159.204, WG 188.114.96-99, and IPv6
-                    // 2606:4700:103::1 / d0 / d1 gateways.
-                    Stage("رنج گسترده IPv4 ـ 162.159.36.1:443 H2", "balanced", "firewall", "162.159.36.1:443", 12_000, "h2", sniAt(0)),
-                    Stage("رنج گسترده IPv4 ـ 162.159.46.1:443 H2", "balanced", "firewall", "162.159.46.1:443", 12_000, "h2", sniAt(0)),
-                    Stage("رنج گسترده IPv4 ـ 162.159.204.1:443 H2", "balanced", "firewall", "162.159.204.1:443", 12_000, "h2", sniAt(0)),
-                    Stage("رنج گسترده IPv4 ـ 162.159.199.2:443 H2", "balanced", "firewall", "162.159.199.2:443", 12_000, "h2", sniAt(0)),
-                    Stage("رنج گسترده IPv6 ـ [2606:4700:103::1]:443 H2", "balanced", "firewall", "[2606:4700:103::1]:443", 15_000, "h2", sniAt(0), ipVersion = 6),
-                    Stage("رنج گسترده IPv6 ـ [2606:4700:d0::a29f:c602]:443 H2", "balanced", "firewall", "[2606:4700:d0::a29f:c602]:443", 12_000, "h2", sniAt(0), ipVersion = 6),
-                    Stage("رنج گسترده IPv6 ـ [2606:4700:d1::a29f:c602]:443 H2", "balanced", "firewall", "[2606:4700:d1::a29f:c602]:443", 12_000, "h2", sniAt(0), ipVersion = 6),
-                )
-                val operator = detectOperator()
-                LogBus.log(LogSource.SYSTEM,
-                    "اپراتور شناسایی‌شده: " + when (operator) {
-                        "irancell" -> "ایرانسل؛ همه مسیرها بررسی می‌شوند، اول MASQUE با H2"
-                        "mci" -> "همراه اول؛ ترتیب قبلی"
-                        else -> "نامشخص/وای‌فای؛ ترتیب قبلی"
-                    })
-                // Irancell: check ALL paths, correctly ordered
-                // (Omid 2027-01-01: not only WireGuard-over-
-                // MASQUE). MASQUE H2 IPv6/IPv4 first (the path
-                // UAC connected on, and the one Psiphon crosses),
-                // then Gool H2, H3 turbo, Gool H3, then gfw.
-                val masqueStagesOrdered =
-                    if (operator == "irancell") listOf(
-                        masqueStagesBase[1], masqueStagesBase[0],
-                        masqueStagesBase[2], masqueStagesBase[4],
-                        masqueStagesBase[3],
-                    ) + masqueStagesBase.drop(5)
-                    else listOf(
-                        // MCI/Wi-Fi: plain MASQUE H3 first, the path
-                        // Psiphon/Tor/Xray crossed in the good builds
-                        // 106-115. H2-first scan adoption (build 172+)
-                        // connected Aether but outputs did not cross.
-                        masqueStagesBase[4], masqueStagesBase[0],
-                        masqueStagesBase[1], masqueStagesBase[3],
-                        masqueStagesBase[2],
-                    ) + masqueStagesBase.drop(5)
-                // Fast + accurate: the endpoint already saved in
-                // the field is tested FIRST as a forced peer
-                // (15s). That is the same endpoint the manual
-                // button kept finding after auto gave up; testing
-                // it first is how connect used to be instant.
-                val savedPeer = validPeer(prefs.getString(
-                    if (protocol == "wg") "aether_peer_wg"
-                    else "aether_peer_masque", "") ?: "")
-                val savedStage = savedPeer?.let { peer ->
-                    val lastTransport = prefs.getString(
-                        "aether_last_transport", "") ?: ""
-                    Stage(
-                        "اندپوینت ذخیره‌شده $peer",
-                        "balanced",
-                        if (protocol == "wg") "aggressive" else "firewall",
-                        peer, 15_000,
-                        transport = if (protocol == "wg") null
-                            else lastTransport.takeIf { it == "h2" || it == "h3" }
-                                ?: if (operator == "irancell") "h2" else "h3",
-                        sniOverride = sniAt(0),
-                        ipVersion = if (peer.startsWith("[")) 6 else 4,
-                        protocolOverride =
-                            if (protocol == "masque" && !quick &&
-                                prefs.getString("aether_last_protocol", "") == "gool")
-                                "gool" else null,
-                    )
-                }
-                val masqueStages =
-                    listOfNotNull(savedStage) + masqueStagesOrdered
-                val stagesRaw = if (quick && protocol == "wg") listOf(
-                    Stage("اندپوینت ثابت‌شده IPv4 ـ 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 25_000),
-                    // Endpoint is hard to find: test IPv6 AND IPv4.
-                    Stage("اسکن WireGuard روی IPv6 + نویز aggressive", "balanced", "aggressive", null, 30_000, ipVersion = 6),
-                    Stage("اسکن سریع IPv4 + نویز aggressive", "balanced", "aggressive", null, 25_000),
-                    Stage("اسکن WireGuard روی IPv6 + نویز balanced", "balanced", "balanced", null, 25_000, ipVersion = 6),
-                    Stage("اسکن سریع IPv4 + نویز balanced", "balanced", "balanced", null, 20_000),
-                ) else if (protocol == "masque") masqueStages
-                else if (protocol == "wg") listOf(
-                    Stage("اندپوینت ثابت‌شده IPv4 ـ 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 25_000),
-                    Stage("اسکن WireGuard روی IPv6 + نویز aggressive", "balanced", "aggressive", null, 35_000, ipVersion = 6),
-                    Stage("اسکن IPv4 balanced + نویز aggressive", "balanced", "aggressive", null, 30_000),
-                    Stage("اسکن WireGuard روی IPv6 + نویز balanced", "balanced", "balanced", null, 30_000, ipVersion = 6),
-                    Stage("اسکن IPv4 balanced + نویز balanced", "balanced", "balanced", null, 30_000),
-                    Stage("پورت 443 روی 162.159.198.1", "balanced", "aggressive", "162.159.198.1:443", 10_000),
-                    Stage("پورت 53 روی 188.114.98.1", "balanced", "aggressive", "188.114.98.1:53", 10_000),
-                    Stage("پورت 123 روی 188.114.99.1", "balanced", "aggressive", "188.114.99.1:123", 10_000),
-                    Stage("پورت 2408 روی 162.159.199.1", "balanced", "aggressive", "162.159.199.1:2408", 10_000),
-                    Stage("اسکن thorough IPv6 + نویز aggressive", "thorough", "aggressive", null, 40_000, ipVersion = 6),
-                    Stage("اسکن thorough IPv4 + نویز aggressive", "thorough", "aggressive", null, 40_000),
-                ) else masqueStages
-                val stagesAll = if (protocol == "wg")
-                    listOfNotNull(savedStage) +
-                        stagesRaw.filter { it.peer != savedPeer }
-                    else stagesRaw
-                // Outputs cannot cross Gool (build 111 Psiphon
-                // regression; Omid 2027-01-01: on Irancell Aether
-                // connects but NO output does): never adopt a Gool
-                // scan tunnel as first hop for any output engine.
-                // Manual Best-endpoint scan stays unfiltered. On
-                // auto connect, also skip Aether paths an output
-                // already failed to cross.
-                val stages = stagesAll.filter { stage ->
-                    !(quick && stage.protocolOverride == "gool") &&
-                        (!quick || "${stage.protocolOverride ?: protocol}/" +
-                            "${stage.transport ?: transport}/${stage.ipVersion}"
-                            !in failedAetherPaths)
-                }.ifEmpty { failedAetherPaths.clear(); stagesAll }
-                var found: String? = null
-                var failReason: String? = null
-                // Auto must not give up after one pass and force
-                // a manual tap (Omid 2027-01-01: manual then
-                // finds the same endpoint). The first pass warms
-                // Aether's gateway cache, so auto runs a second
-                // pass over the main stages itself.
-                // Quick connect scan must be fast: one pass over
-                // the main stages. Two passes over ~15 stages
-                // burned many minutes before the output even
-                // started, so nothing looked like it connected.
-                // Manual Best-endpoint keeps the full stage list.
-                val passes = 1
-                for (pass in 1..passes) {
+        LogBus.log(LogSource.SYSTEM,
+            "Find Best Endpoint: شروع اسکن ${protocolName(protocol)}")
+        val runs = if (protocol == "wg") listOf(
+            Triple("none", 4, 60_000L), Triple("none", 6, 60_000L),
+        ) else listOf(
+            Triple("h3", 4, 60_000L), Triple("h2", 4, 60_000L),
+            Triple("h2", 6, 60_000L),
+        )
+        var found: String? = null
+        try {
+            if (!identityExists(protocol)) registerIdentities(protocol)
+            for ((runTransport, ipVersion, timeoutMs) in runs) {
                 if (found != null) break
-                if (pass > 1) LogBus.log(LogSource.SYSTEM,
-                    "اندپوینت خودکار دور اول پیدا نشد؛ دور دوم با کش گرم ادامه دارد، دستی لازم نیست")
-                val passStages = if (quick) stages.take(5) else stages
-                for ((stageIndex, stage) in passStages.withIndex()) {
-                    if (found != null) break
-                    val stageBaseline = LogBus.lines.value
-                    val stageStart = System.currentTimeMillis()
-                    LogBus.log(
-                        LogSource.SYSTEM,
-                        "Find Best Endpoint مرحله ${stageIndex + 1}/${stages.size}: ${stage.label}",
-                    )
-                    if (stage.protocolOverride != null &&
-                        !identityExists(stage.protocolOverride)) {
-                        registerIdentities(stage.protocolOverride)
-                    }
-                    scanProcess = startAether(
-                        stage.protocolOverride ?: protocol, stage.scan, stage.sniOverride ?: sni,
-                        stage.transport ?: transport,
-                        fragment || stage.transport == "h2",
-                        bindPort = SCAN_SOCKS_PORT,
-                        useFixedPeer = false,
-                        quickReconnect = false,
-                        noizeOverride = stage.noize,
-                        peerOverride = stage.peer,
-                        ipVersion = stage.ipVersion,
-                    )
-                    var lastProbeAt = 0L
-                    while (System.currentTimeMillis() - stageStart < stage.timeoutMs) {
-                        val elapsed = (System.currentTimeMillis() - startedAt) / 1000
-                        val lastLine = scanLines(stageBaseline)
-                            .lastOrNull { it.source == LogSource.AETHER }?.text.orEmpty()
-                        _endpointScan.value = _endpointScan.value.copy(
-                            message = (if (phase != null) "$phase\n" else "") +
-                                "اسکن ${protocolName(protocol)} مرحله " +
-                                "${stageIndex + 1}/${stages.size} (${stage.label})… ${elapsed}s" +
-                                if (lastLine.isNotBlank()) "\n$lastLine" else "",
-                        )
-                        if (scanProcess?.isAlive != true) {
-                            failReason = "مرحله ${stage.label}: Aether متوقف شد: " +
-                                scanLines(stageBaseline)
-                                    .lastOrNull { it.source == LogSource.AETHER }?.text
-                                    .orEmpty().ifBlank { "بدون پیام" }
-                            break
-                        }
-                        // WG can validate then go stale before an HTTPS
-                        // probe succeeds; Aether's validated line is proof.
-                        val validated = EndpointParser.validatedEndpoint(
-                            scanLines(stageBaseline)
-                                .filter { it.source == LogSource.AETHER }
-                                .map { it.text },
-                            protocol,
-                        )
-                        if (validated != null) { found = validated
-                            lastScanPath = "${stage.protocolOverride ?: protocol}/" +
-                                "${stage.transport ?: transport}/${stage.ipVersion}" 
-                            prefs.edit().putString("aether_last_protocol",
-                                stage.protocolOverride ?: protocol)
-                                .putString("aether_last_transport",
-                                    stage.transport ?: transport).apply()
-                            break }
-                        val nowMs = System.currentTimeMillis()
-                        val ms = if (nowMs - lastProbeAt >= 700) {
-                            lastProbeAt = nowMs
-                            SocksProbe.probe(SCAN_SOCKS_PORT, timeoutMs = 500)
-                        } else null
-                        if (ms != null) {
-                            lastScanPath = "${stage.protocolOverride ?: protocol}/" +
-                                "${stage.transport ?: transport}/${stage.ipVersion}"
-                            found = parseEndpoint(protocol, stageBaseline) ?: stage.peer
-                            if (found == null) {
-                                failReason = "تونل وصل شد (${ms}ms) ولی اندپوینت از لاگ خوانده نشد"
-                            }
-                            break
-                        }
-                        delay(100)
-                    }
-                    if (!(found != null && keepAliveOnSuccess)) {
-                        scanProcess?.stop(); scanProcess = null
-                    }
-                    if (found == null && stageIndex < stages.lastIndex) {
-                        LogBus.log(
-                            LogSource.SYSTEM,
-                            "مرحله ${stage.label} جواب نداد؛ مرحله بعدی…",
-                        )
-                        delay(300)
-                    }
-                }
-                }
-                if (found == null && failReason == null) {
-                    failReason = "هیچ‌کدام از ${stages.size} مرحله (اسکن‌ها + پورت‌های " +
-                        "443/53/123/2408) جواب نداد؛ احتمالاً UDP وایرگارد روی این شبکه بسته است"
-                }
-                if (found != null) {
-                    val peerKey = if (protocol == "masque") {
-                        "aether_peer_masque"
-                    } else {
-                        "aether_peer_wg"
-                    }
-                    prefs.edit()
-                        .putString(peerKey, found)
-                        .putString("aether_best_endpoint", found)
-                        .putString("aether_best_protocol", protocol)
-                        .apply()
-                    _endpointScan.value = EndpointScanState(
-                        running = phase != null, protocol = protocol, endpoint = found,
-                        message = (if (phase != null) "$phase تمام شد ✓\n" else "") +
-                            "بهترین اندپوینت ${protocolName(protocol)} پیدا و در فیلد خودش ذخیره شد: $found",
-                    )
-                    LogBus.log(LogSource.SYSTEM, "Find Best Endpoint: $found ذخیره شد")
-                    keepScanAlive = keepAliveOnSuccess
-                    return true
-                } else {
-                    val reason = failReason ?: "اندپوینت سالمی پیدا نشد"
-                    _endpointScan.value = EndpointScanState(
-                        running = phase != null, protocol = protocol,
-                        message = (if (phase != null) "$phase تمام شد\n" else "") +
-                            "اندپوینت ${protocolName(protocol)} پیدا نشد: $reason",
-                    )
-                    LogBus.log(LogSource.SYSTEM, "Find Best Endpoint ناموفق: $reason")
-                    return false
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                _endpointScan.value = EndpointScanState(
-                    running = phase != null, protocol = protocol,
-                    message = (if (phase != null) "$phase تمام شد\n" else "") +
-                        "خطای ${protocolName(protocol)}: ${e.message ?: e.javaClass.simpleName}",
+                val baseline = LogBus.lines.value
+                scanProcess = startAether(
+                    protocol, "balanced", sni, runTransport,
+                    fragment || runTransport == "h2",
+                    bindPort = SCAN_SOCKS_PORT,
+                    useFixedPeer = false,
+                    quickReconnect = false,
+                    ipVersion = ipVersion,
                 )
-                return false
-            } finally {
-                if (!keepScanAlive) {
-                    scanProcess?.stop(); scanProcess = null
+                val startedAt = System.currentTimeMillis()
+                while (System.currentTimeMillis() - startedAt < timeoutMs) {
+                    if (scanProcess?.isAlive != true) break
+                    val validated = EndpointParser.validatedEndpoint(
+                        scanLines(baseline)
+                            .filter { it.source == LogSource.AETHER }
+                            .map { it.text },
+                        protocol,
+                    )
+                    if (validated != null &&
+                        SocksProbe.probe(SCAN_SOCKS_PORT, timeoutMs = 4_000) != null) {
+                        found = validated
+                        break
+                    }
+                    delay(500)
                 }
+                scanProcess?.stop(); scanProcess = null
+                if (found == null) delay(500)
             }
+        } catch (e: CancellationException) {
+            scanProcess?.stop(); scanProcess = null
+            throw e
+        } catch (e: Throwable) {
+            scanProcess?.stop(); scanProcess = null
+            _endpointScan.value = EndpointScanState(
+                running = phase != null, protocol = protocol,
+                message = (if (phase != null) "$phase تمام شد
+" else "") +
+                    "خطای ${protocolName(protocol)}: ${e.message ?: e.javaClass.simpleName}",
+            )
+            return false
         }
+        if (found == null) {
+            _endpointScan.value = EndpointScanState(
+                running = phase != null, protocol = protocol,
+                message = (if (phase != null) "$phase تمام شد
+" else "") +
+                    "اندپوینت ${protocolName(protocol)} پیدا نشد؛ اتر روی این شبکه گیت‌وی سالمی پیدا نکرد",
+            )
+            LogBus.log(LogSource.SYSTEM,
+                "Find Best Endpoint ناموفق: ${protocolName(protocol)}")
+            return false
+        }
+        val peerKey = if (protocol == "masque") "aether_peer_masque"
+            else "aether_peer_wg"
+        prefs.edit()
+            .putString(peerKey, found)
+            .putString("aether_best_endpoint", found)
+            .putString("aether_best_protocol", protocol)
+            .apply()
+        _endpointScan.value = EndpointScanState(
+            running = phase != null, protocol = protocol, endpoint = found,
+            message = (if (phase != null) "$phase تمام شد ✓
+" else "") +
+                "بهترین اندپوینت ${protocolName(protocol)} پیدا و در فیلد خودش ذخیره شد: $found",
+        )
+        LogBus.log(LogSource.SYSTEM, "Find Best Endpoint: $found ذخیره شد")
+        return true
     }
 
     /** Lines added since [baseline] (LogBus caps at 600, so an index
