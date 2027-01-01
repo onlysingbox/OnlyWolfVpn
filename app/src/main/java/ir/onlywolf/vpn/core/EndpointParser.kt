@@ -3,9 +3,18 @@ package ir.onlywolf.vpn.core
 /** Parse the endpoint Aether actually validated from its log lines. */
 object EndpointParser {
     private val ipPort = Regex("""\b(\d{1,3}(?:\.\d{1,3}){3}:\d{1,5})\b""")
+    // IPv6 endpoint as Aether/UAC log it: [2606:4700::1]:443
+    private val ip6Port = Regex("""(\[[0-9a-fA-F:]+\]:\d{1,5})""")
 
     fun validPeer(raw: String): String? {
         val v = raw.trim()
+        // IPv6 [addr]:port (Irancell IPv6+H2 path)
+        Regex("""^\[([0-9a-fA-F:]+)\]:(\d{1,5})$""").matchEntire(v)?.let { m ->
+            val port = m.groupValues[2].toIntOrNull() ?: return null
+            if (port !in 1..65535 || ':' !in m.groupValues[1]) return null
+            if (m.groupValues[1] == "::1") return null
+            return v
+        }
         val m = Regex("""^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$""").matchEntire(v) ?: return null
         val port = m.groupValues[2].toIntOrNull() ?: return null
         if (port !in 1..65535) return null
@@ -15,7 +24,8 @@ object EndpointParser {
     }
 
     private fun firstPeer(line: String): String? =
-        ipPort.findAll(line).map { it.value }.firstNotNullOfOrNull { validPeer(it) }
+        ip6Port.findAll(line).map { it.value }.firstNotNullOfOrNull { validPeer(it) }
+            ?: ipPort.findAll(line).map { it.value }.firstNotNullOfOrNull { validPeer(it) }
 
     /**
      * Endpoint from a validated tunnel. Aether logs the chosen edge

@@ -735,6 +735,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             val noize: String? = null, val peer: String? = null,
             val forceFragment: Boolean = false,
             val nat64: String? = null,
+            val ipVersion: Int = 4,
         )
         fun masqueAttempts(tr: String, count: Int, timeout: Long,
             scanMode: String = "balanced") =
@@ -759,6 +760,11 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // H3 hunting stalls there while H2/TCP is the
                     // path that answers, so H2 goes first.
                     addAll(masqueAttempts("h2", 2, 60_000))
+                    // UAC on Irancell connected via IPv6 + H2
+                    // (Omid 2027-01-01); IPv4 H2 above stays first
+                    // so MCI is unchanged.
+                    add(Attempt("masque", sni, "h2", "balanced", 60_000,
+                        freshPeer = true, forceFragment = true, ipVersion = 6))
                     addAll(masqueAttempts("h3", 6, 60_000, "balanced"))
                     add(Attempt("gool", sni, "h3", "balanced", 120_000, freshPeer = true, nat64 = "off"))
                     add(Attempt("wg", sni, "none", "balanced", 75_000,
@@ -871,6 +877,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 noizeOverride = attempt.noize,
                 peerOverride = peerForAttempt,
                 nat64Override = attempt.nat64,
+                ipVersion = attempt.ipVersion,
             )
             // Aether's own validated line (incl. an IR WARP exit) is
             // proof the tunnel carries data.
@@ -1722,6 +1729,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     val timeoutMs: Long,
                     val transport: String? = null,
                     val sniOverride: String? = null,
+                    val ipVersion: Int = 4,
                 )
                 val sniPool = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "")
                 fun sniAt(i: Int) = sniPool.getOrElse(i) { sni }
@@ -1740,6 +1748,10 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 // then turbo).
                 val masqueStages = listOf(
                     Stage("H2 + فرگمنت (chatgpt.com)", "balanced", "firewall", null, 25_000, "h2", sniAt(0)),
+                    // UAC SNI Spoofer on Irancell connected via
+                    // IPv6 + H2 (Omid 2027-01-01). Second stage:
+                    // IPv4 H2 first keeps MCI exactly as before.
+                    Stage("IPv6 + H2 + فرگمنت (chatgpt.com)", "balanced", "firewall", null, 35_000, "h2", sniAt(0), ipVersion = 6),
                     Stage("H3 turbo (chatgpt.com)", "turbo", "firewall", null, 50_000, "h3", sniAt(0)),
                     Stage("H2 + فرگمنت + نویز gfw", "balanced", "gfw", null, 30_000, "h2", sniAt(1)),
                     Stage("H3 balanced + نویز gfw", "balanced", "gfw", null, 30_000, "h3", sniAt(1)),
@@ -1779,6 +1791,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                         quickReconnect = false,
                         noizeOverride = stage.noize,
                         peerOverride = stage.peer,
+                        ipVersion = stage.ipVersion,
                     )
                     var lastProbeAt = 0L
                     while (System.currentTimeMillis() - stageStart < stage.timeoutMs) {
