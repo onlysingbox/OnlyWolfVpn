@@ -58,16 +58,16 @@ class CoreProcess(
         val p = process ?: return
         process = null
         runCatching { p.destroy() }
-        scopeKill(p)
-    }
-
-    private fun scopeKill(p: Process) {
-        Thread {
-            runCatching {
-                if (!p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) {
-                    p.destroyForcibly()
-                }
+        // Wait briefly for the process to actually exit and free
+        // its local SOCKS port. The old asynchronous kill let the
+        // next Aether/Xray/Tor attempt start while the previous
+        // core still held 1819/10808/9050, so the new core failed
+        // to bind and the whole chain looked dead.
+        runCatching {
+            if (!p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                p.destroyForcibly()
+                p.waitFor(1, java.util.concurrent.TimeUnit.SECONDS)
             }
-        }.apply { isDaemon = true }.start()
+        }
     }
 }

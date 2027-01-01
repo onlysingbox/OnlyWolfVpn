@@ -499,15 +499,32 @@ class WolfVpnService : VpnService() {
                     "پروکسی اول وصل نشد: ${probeError?.lineSequence()?.firstOrNull() ?: "chatgpt.com"}")
                 return false
             }
-            // Local SOCKS5 bridge: every engine dials this, the bridge
-            // speaks HTTP/HTTPS/SOCKS4/4a/5 to the user's proxy.
-            proxyBridge?.stop()
-            val bridge = ProxyBridge(proxy) { LogBus.log(LogSource.PROXY, it) }
-            if (!bridge.start()) {
-                if (!tunHeld && !retrying) fail("Proxy", "پل محلی پروکسی ساخته نشد")
-                return false
+            // Chain, in Omid's terms: phone -> input server
+            // (HTTP/SOCKS proxy) -> output server -> internet.
+            // The output engine dials its OWN server through the
+            // input proxy's exit; it never dials direct from the
+            // Iranian network, and TUN comes last.
+            // Native first hop: Xray/Psiphon/Tor speak HTTP/HTTPS
+            // and SOCKS5 themselves, so no local bridge sits in
+            // the chain for them. The bridge is only for SOCKS4/4a,
+            // TLS-wrapped SOCKS, and the WireGuard UDP relay.
+            val needsBridge = engine == "wireguard" ||
+                (proxy.useTls && proxy.type == "socks5") ||
+                (proxy.type == "socks5" && proxy.socksVersion != "5") ||
+                (engine == "tor" && proxy.useTls)
+            proxyBridge?.stop(); proxyBridge = null
+            if (needsBridge) {
+                val bridge = ProxyBridge(proxy) { LogBus.log(LogSource.PROXY, it) }
+                if (!bridge.start()) {
+                    if (!tunHeld && !retrying) fail("Proxy", "پل محلی پروکسی ساخته نشد")
+                    return false
+                }
+                proxyBridge = bridge
+            } else {
+                LogBus.log(LogSource.PROXY,
+                    "زنجیره: گوشی ← سرور ${proxy.type.uppercase()} ← سرور خروجی ${engine.uppercase()}؛ " +
+                        "خروجی مستقیم از اینترنت ایران وصل نمی‌شود و پل اضافه‌ای در مسیر نیست")
             }
-            proxyBridge = bridge
             _lanes.value = _lanes.value.mapIndexed { i, l ->
                 if (i == 0) l.copy(status = "آماده") else l
             }
@@ -537,6 +554,9 @@ class WolfVpnService : VpnService() {
             upstreamUrl = "socks5://127.0.0.1:$aetherPort"
         }
 
+        if (proxy == null) LogBus.log(LogSource.SYSTEM,
+            "زنجیره: گوشی ← سرور اتر (WARP) ← سرور خروجی ${engine.uppercase()} ← اینترنت؛ " +
+                "اتصال به سرور خروجی از خروجیِ سرور اتر انجام می‌شود، نه مستقیم از اینترنت ایران، و TUN آخر است")
         // ---- Stage 2: engine ----
         when (engine) {
             "xray" -> {
@@ -1272,7 +1292,7 @@ class WolfVpnService : VpnService() {
             LogBus.log(LogSource.PSIPHON, "کشور خروجی سایفون: سریع‌ترین (خودکار)")
         }
         if (!upstreamUrl.isNullOrBlank()) {
-            config.put("UpstreamProxyUrl", upstreamUrl)
+            config.put("UpstreamProxyURL", upstreamUrl)
             // Chained through a proxy (HTTP/Aether SOCKS5): QUIC
             // tunnel protocols are UDP and cannot cross it; trying
             // them makes Psiphon servers stall/fail. TCP protocols
@@ -1464,10 +1484,17 @@ class WolfVpnService : VpnService() {
             LogBus.log(LogSource.TOR, "پل تور: $torBridge")
             buildString {
                 append("UseBridges 1\n")
-                append("ClientTransportPlugin obfs4,meek_lite,snowflake,webtunnel socks5 127.0.0.1:")
-                append(if (proxy != null) FirstHopProxy.BRIDGE_PORT
-                       else aetherPort)
-                append(" exec ${ptBin.absolutePath}\n")
+                // Correct torrc syntax is
+                // "ClientTransportPlugin <transports> exec <path>".
+                // The old line inserted "socks5 127.0.0.1:<port>"
+                // before exec, which Tor rejects, so every bridge
+                // attempt (WebTunnel/Snowflake/obfs4/meek) died.
+                // The upstream first hop is given by the
+                // Socks5Proxy/HTTPSProxy directive below; Tor
+                // passes it to the PT as TOR_PT_PROXY, so the
+                // bridge connection also leaves via the input
+                // server (Aether/HTTP), never direct.
+                append("ClientTransportPlugin obfs4,meek_lite,snowflake,webtunnel exec ${ptBin.absolutePath}\n")
                 bridgeLines.forEach { append("Bridge $it\n") }
             }
         } else {
@@ -2107,12 +2134,17 @@ class WolfVpnService : VpnService() {
                 // finds the same endpoint). The first pass warms
                 // Aether's gateway cache, so auto runs a second
                 // pass over the main stages itself.
-                val passes = if (quick) 2 else 1
+                // Quick connect scan must be fast: one pass over
+                // the main stages. Two passes over ~15 stages
+                // burned many minutes before the output even
+                // started, so nothing looked like it connected.
+                // Manual Best-endpoint keeps the full stage list.
+                val passes = 1
                 for (pass in 1..passes) {
                 if (found != null) break
                 if (pass > 1) LogBus.log(LogSource.SYSTEM,
                     "اندپوینت خودکار دور اول پیدا نشد؛ دور دوم با کش گرم ادامه دارد، دستی لازم نیست")
-                val passStages = if (pass == 1) stages else stages.take(6)
+                val passStages = if (quick) stages.take(5) else stages
                 for ((stageIndex, stage) in passStages.withIndex()) {
                     if (found != null) break
                     val stageBaseline = LogBus.lines.value
@@ -2537,7 +2569,9 @@ class WolfVpnService : VpnService() {
                 // system dropped them.
                 acquireLocks()
                 if (_state.value !is ConnectionState.Connected) continue
-                val firstHopAlive = if (firstHopProxy != null) proxyBridge?.isRunning == true else aether?.isAlive == true
+                val firstHopAlive = if (firstHopProxy != null)
+                    (proxyBridge == null || proxyBridge?.isRunning == true)
+                    else aether?.isAlive == true
                 val engineAlive = when (engine) {
                     "wireguard" -> xray?.isAlive == true && wgRelay?.isRunning == true
                     "xray", "proxy" -> xray?.isAlive == true
@@ -2650,11 +2684,17 @@ class WolfVpnService : VpnService() {
             "بازیابی فقط هاپ اول بدون قطع خروجی/TUN: $reason")
         setState(ConnectionState.Recovering(reason))
         val ok = if (firstHopProxy != null) {
-            proxyBridge?.stop(); proxyBridge = null
-            val bridge = ProxyBridge(firstHopProxy!!) {
-                LogBus.log(LogSource.PROXY, it)
+            if (proxyBridge == null) {
+                // Native HTTP/SOCKS5 hop: no bridge to restart;
+                // the engine re-dials through the proxy itself.
+                true
+            } else {
+                proxyBridge?.stop(); proxyBridge = null
+                val bridge = ProxyBridge(firstHopProxy!!) {
+                    LogBus.log(LogSource.PROXY, it)
+                }
+                if (bridge.start()) { proxyBridge = bridge; true } else false
             }
-            if (bridge.start()) { proxyBridge = bridge; true } else false
         } else {
             aether?.stop(); aether = null
             delay(1_000)

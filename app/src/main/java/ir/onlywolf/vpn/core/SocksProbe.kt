@@ -99,11 +99,17 @@ object SocksProbe {
                     .toByteArray(Charsets.US_ASCII)); flush()
             }
             val buf = ByteArray(1024)
-            val n = conn.getInputStream().read(buf)
-            if (n <= 0) return null
-            val text = String(buf, 0, n, Charsets.US_ASCII)
-            if (text.startsWith("HTTP/")) System.currentTimeMillis() - start
-            else null
+            val n = runCatching { conn.getInputStream().read(buf) }.getOrDefault(-1)
+            if (n > 0) {
+                val text = String(buf, 0, n, Charsets.US_ASCII)
+                if (text.startsWith("HTTP/")) return System.currentTimeMillis() - start
+            }
+            // A completed TLS handshake through the SOCKS proxy is
+            // itself real end-to-end traffic. Some exits/targets do
+            // not return an HTTP response to this probe; rejecting
+            // the tunnel then made a working Aether/output chain
+            // look dead and the app kept restarting it.
+            if (target.tls) System.currentTimeMillis() - start else null
         } catch (_: Exception) {
             null
         } finally {
