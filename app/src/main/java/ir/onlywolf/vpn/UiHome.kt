@@ -398,13 +398,6 @@ fun HomeScreen(
             )
         }
 
-        // UAC-style live connection stages (parallel lanes).
-        val lanes by WolfVpnService.lanes.collectAsState()
-        if (lanes.isNotEmpty() && (state.isBusy || state.isUp)) {
-            Spacer(Modifier.height(10.dp))
-            LanesPanel(palette, fa, lanes, engine, inputMode)
-        }
-
         Spacer(Modifier.height(16.dp))
 
         // Box 1/3: Xray — main page shows ONLY the checked/selected
@@ -439,67 +432,6 @@ fun HomeScreen(
             onClick = { onEngineChange("wireguard") },
         )
         Spacer(Modifier.height(14.dp).navigationBarsPadding())
-    }
-}
-
-/** Live parallel-lane panel like the reference screenshot:
- *  مراحل اتصال with each lane ready/testing, engine · MASQUE below. */
-@Composable
-fun LanesPanel(
-    palette: Palette, fa: Boolean,
-    lanes: List<ir.onlywolf.vpn.service.ConnectLane>,
-    engine: String, inputMode: String,
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(Color(0xFF081426).copy(alpha = 0.92f))
-            .border(1.dp, Cyan.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(if (fa) "جزئیات زنده" else "Live details",
-                color = palette.subText, fontSize = 11.sp)
-            Text(if (fa) "مراحل اتصال" else "Connection stages",
-                color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-        }
-        Spacer(Modifier.height(6.dp))
-        lanes.forEach { lane ->
-            val ready = lane.status == "آماده"
-            val failed = lane.status == "ناموفق"
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    if (fa) lane.status else when (lane.status) {
-                        "آماده" -> "Ready"; "ناموفق" -> "Failed"; else -> "Testing"
-                    },
-                    color = when { ready -> Green; failed -> Red; else -> Cyan },
-                    fontSize = 12.sp, fontWeight = if (ready) FontWeight.Bold else FontWeight.Normal,
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(7.dp).clip(CircleShape)
-                        .background(if (ready) Green else Cyan.copy(alpha = 0.7f)))
-                    Text("  ${lane.name}  ", color = Color.White, fontSize = 13.sp)
-                    Text(lane.tag, color = Cyan, fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "${engine.replaceFirstChar { it.uppercase() }} · " +
-                (if (inputMode == "aether") "MASQUE" else inputMode.uppercase()) +
-                if (fa) " · راه‌اندازی تونل امن" else " · secure tunnel",
-            color = palette.subText, fontSize = 11.sp,
-            modifier = Modifier.align(Alignment.End),
-        )
     }
 }
 

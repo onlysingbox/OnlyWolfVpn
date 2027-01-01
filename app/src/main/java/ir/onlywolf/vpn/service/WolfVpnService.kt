@@ -351,6 +351,11 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         var upstreamUrl: String? = null // for Psiphon/Tor
         if (proxy != null) {
             setState(ConnectionState.StartingProxy)
+            _lanes.value = listOf(
+                ConnectLane(proxy.type.uppercase(), "PROXY", "آزمایش"),
+                ConnectLane(engine.replaceFirstChar { it.uppercase() }, "OUT", "آزمایش"),
+                ConnectLane("TUN", "VPN", "آزمایش"),
+            )
             LogBus.log(LogSource.PROXY,
                 "هاپ اول: ${proxy.describe()} — تست ترافیک واقعی…")
             var probeError: String? = null
@@ -379,6 +384,9 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 return false
             }
             proxyBridge = bridge
+            _lanes.value = _lanes.value.mapIndexed { i, l ->
+                if (i == 0) l.copy(status = "آماده") else l
+            }
             LogBus.log(LogSource.PROXY, "پروکسی اول وصل و تست ترافیک موفق بود")
             upstreamUrl = "socks5://127.0.0.1:${FirstHopProxy.BRIDGE_PORT}"
         } else {
@@ -511,6 +519,12 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 finalSocksPort = aetherPort
             }
         }
+        if (_lanes.value.isNotEmpty()) {
+            _lanes.value = _lanes.value.map {
+                if (it.tag == "OUT" || it.name == engine.replaceFirstChar { c -> c.uppercase() })
+                    it.copy(status = "آماده") else it
+            }
+        }
         lastUpstreamUrl = upstreamUrl
         _finalSocksPort = finalSocksPort
         LogBus.log(LogSource.SYSTEM,
@@ -559,23 +573,28 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         // User pick first, then the curated healthy catalog. Legacy
         // installs may hold a whole reordered list; its first entry
         // is the remembered winner and stays first.
-        val sniPool = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "")
-        val sni = sniPool.first()
+        // CluvexStudio Aether rotates its own default SNI list when
+        // --masque-sni is omitted; forcing one name (chatgpt.com)
+        // broke networks where that name is filtered. Only an
+        // explicit user pick is passed.
+        val sni = SniCatalog.parse(prefs.getString("aether_sni", "") ?: "")
+            .firstOrNull() ?: ""
         // Auto endpoint (always, no tap needed): drop the saved
         // endpoint before connecting so Aether's own scan picks
         // the best endpoint for THIS network (MCI/Irancell/WiFi)
         // itself; the winner is saved back into the field by
         // saveBestEndpoint. A saved endpoint from another network
         // was the dead peer that blocked Irancell/WiFi.
-        if (prefs.getBoolean("aether_endpoint_auto", true)) {
+        run {
             prefs.edit().remove("aether_peer_masque")
                 .remove("aether_peer_wg").apply()
         }
         LogBus.log(LogSource.SYSTEM,
             "اندپوینت خودکار: بهترین اندپوینت برای این شبکه خودش پیدا و ذخیره می‌شود")
         LogBus.log(LogSource.SYSTEM,
-            "SNI انتخابی: $sni — لیست چرخش (${sniPool.size}): " +
-                sniPool.take(12).joinToString(", "))
+            if (sni.isBlank()) "SNI خودکار خود Aether (بدون اجبار دستی)"
+            else "SNI انتخابی کاربر: $sni")
+        aetherPort = XrayConfig.AETHER_SOCKS_PORT
 
         data class Attempt(
             val protocol: String, val sni: String, val transport: String,
@@ -585,51 +604,17 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             val forceFragment: Boolean = false,
             val nat64: String? = null,
         )
-        var foundPeer = ""
         fun masqueAttempts(tr: String, count: Int, timeout: Long,
             scanMode: String = "balanced") =
-            sniPool.take(count).map {
-                Attempt("masque", it, tr, scanMode, timeout,
-                    // H2 normally fresh-scans, but in Auto the peer
-                    // just found for THIS network must be reused.
-                    freshPeer = tr == "h2" && foundPeer.isBlank(),
-                    forceFragment = tr == "h2")
+            (1..count).map {
+                Attempt("masque", sni, tr, scanMode, timeout,
+                    freshPeer = true, forceFragment = tr == "h2")
             }
-        // Auto / Full Auto (Omid, UAC-style): on Connect, FIRST
-        // quickly search the best endpoint for this network, save
-        // it into the field automatically, then connect with it.
-        // Manual endpoint search worked for him; Auto previously
-        // burned 6x45s balanced scans with no pinned endpoint.
-        // On Connect (UAC-style): quick endpoint search FIRST,
-        // MASQUE or WireGuard depending on the chosen protocol,
-        // auto-filled into its field, then connect with it.
-        // UAC-style parallel race (Omid's screenshot): H2 IPv4, H2
-        // IPv6, Scout H3, Gool and WireGuard scan/connect AT THE
-        // SAME TIME; first lane with real traffic wins. Sequential
-        // attempts burned minutes on Irancell where UDP/H3 is
-        // throttled while H2 (TCP) passes.
-        if (chosen == "auto") {
-            if (raceAetherLanes(sni, fragment)) return true
-            LogBus.log(LogSource.SYSTEM,
-                "مسابقه موازی مسیرها برنده نداشت؛ تلاش‌های ترتیبی ادامه پیدا می‌کند")
-        }
-        if (prefs.getBoolean("aether_endpoint_auto", true)) {
-            val scanProtocol = when (chosen) {
-                "wg", "gool-classic" -> "wg"
-                else -> "masque" // auto, masque, gool outer hop
-            }
-            LogBus.log(LogSource.SYSTEM,
-                "کانکت: اول جستجوی سریع بهترین اندپوینت ${protocolName(scanProtocol)} برای این شبکه…")
-            runCatching { scanEndpointOnce(scanProtocol, quick = true) }
-            foundPeer = prefs.getString(
-                if (scanProtocol == "wg") "aether_peer_wg" else "aether_peer_masque",
-                "") ?: ""
-            LogBus.log(LogSource.SYSTEM,
-                if (foundPeer.isNotBlank())
-                    "اندپوینت ${protocolName(scanProtocol)} پیدا و خودکار در فیلد گذاشته شد: $foundPeer — حالا اتصال با همان"
-                else
-                    "اندپوینت سریع پیدا نشد؛ اتصال با تلاش‌های خودکار ادامه پیدا می‌کند")
-        }
+        // CluvexStudio Aether way (Omid 2027-01-01): ONE Aether
+        // process, no parallel race, no separate pre-scan, no
+        // pinned endpoint. Aether itself scans, validates real
+        // traffic, picks the best endpoint for this network and
+        // reconnects on its own. Endpoint is fully automatic.
         val attempts: List<Attempt> = buildList {
             when {
                 chosen == "auto" && engine == "psiphon" -> {
@@ -638,8 +623,8 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // while MASQUE H3 carried Psiphon DE fine
                     // before. For Psiphon output stay on proven
                     // MASQUE H3 (more SNIs, longer), NAT64 off.
-                    addAll(masqueAttempts("h3", 3, 35_000, "turbo"))
-                    addAll(masqueAttempts("h2", 4, 45_000))
+                    addAll(masqueAttempts("h3", 1, 90_000, "balanced"))
+                    addAll(masqueAttempts("h2", 1, 90_000))
                     add(Attempt("gool", sni, "h3", "balanced", 120_000, nat64 = "off"))
                     add(Attempt("wg", sni, "none", "balanced", 75_000,
                         freshPeer = true, noize = "aggressive"))
@@ -648,8 +633,8 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // Same presets that connect manually, in order:
                     // Fast (H3 turbo) -> Anti-DPI (H2+fragment) ->
                     // Gool -> WireGuard -> Classic.
-                    addAll(masqueAttempts("h3", 3, 35_000, "turbo"))
-                    addAll(masqueAttempts("h2", 4, 45_000))
+                    addAll(masqueAttempts("h3", 1, 90_000, "balanced"))
+                    addAll(masqueAttempts("h2", 1, 90_000))
                     add(Attempt("gool", sni, "h3", "balanced", 120_000))
                     add(Attempt("gool", sni, "h3", "balanced", 120_000, nat64 = "off"))
                     add(Attempt("wg", sni, "none", "balanced", 75_000,
@@ -664,18 +649,8 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // first with SNI rotation, then H2 across
                     // several SNIs AND seed endpoints with a longer
                     // 60s window each (fresh scan, no pinned peer).
-                    addAll(masqueAttempts("h3", 4, 45_000))
-                    val h2Seeds = listOf(
-                        "162.159.198.2:443", "162.159.199.1:443",
-                        "162.159.197.1:443", "162.159.198.1:443",
-                        "162.159.199.1:8095", "162.159.198.1:8095",
-                        "162.159.197.1:4443", "162.159.198.2:8443")
-                    sniPool.take(8).forEachIndexed { i, name ->
-                        add(Attempt("masque", name, "h2", "balanced",
-                            60_000, freshPeer = true,
-                            peer = h2Seeds[i % h2Seeds.size],
-                            forceFragment = true))
-                    }
+                    addAll(masqueAttempts("h3", 1, 90_000))
+                    addAll(masqueAttempts("h2", 1, 90_000))
                     if (fallback) {
                         add(Attempt("gool", sni, "h3", "balanced", 120_000))
                         add(Attempt("wg", sni, "none", "balanced", 75_000,
@@ -685,11 +660,11 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 chosen == "masque" -> {
                     if (transport == "auto") {
                         // Auto transport: H3 first, H2+fragment next.
-                        addAll(masqueAttempts("h3", 4, 45_000))
-                        addAll(masqueAttempts("h2", 4, 60_000))
+                        addAll(masqueAttempts("h3", 1, 90_000))
+                        addAll(masqueAttempts("h2", 1, 90_000))
                     } else {
                         addAll(masqueAttempts(
-                            if (transport == "none") "h3" else transport, 8, 45_000))
+                            if (transport == "none") "h3" else transport, 1, 90_000))
                     }
                     // Fast mode (MASQUE H3 + turbo) must stay MASQUE:
                     // falling back to Gool silently applied the
@@ -712,17 +687,11 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // First attempt uses the endpoint just found
                     // on Connect; later attempts fresh-scan.
                     add(Attempt("wg", sni, "none", "balanced", 75_000,
-                        freshPeer = foundPeer.isBlank(), noize = "aggressive"))
+                        freshPeer = true, noize = "aggressive"))
                     add(Attempt("wg", sni, "none", "thorough", 90_000,
                         freshPeer = true, noize = "aggressive"))
-                    add(Attempt("wg", sni, "none", "balanced", 45_000,
-                        freshPeer = true, noize = "aggressive",
-                        peer = "162.159.192.1:443"))
-                    add(Attempt("wg", sni, "none", "balanced", 45_000,
-                        freshPeer = true, noize = "aggressive",
-                        peer = "188.114.96.1:53"))
                     if (fallback) {
-                        addAll(masqueAttempts("h3", 3, 45_000))
+                        addAll(masqueAttempts("h3", 1, 90_000))
                         add(Attempt("gool", sni, "h3", "balanced", 120_000))
                     }
                 }
@@ -732,7 +701,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     add(Attempt(chosen, sni, transport, "thorough", 150_000,
                         freshPeer = true,
                         noize = if (chosen == "gool-classic") "aggressive" else null))
-                    if (fallback) addAll(masqueAttempts("h3", 3, 45_000))
+                    if (fallback) addAll(masqueAttempts("h3", 1, 90_000))
                 }
             }
         }
@@ -751,10 +720,10 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 protocol, attempt.scan, attempt.sni, attempt.transport,
                 fragment || attempt.forceFragment ||
                     protocol == "wg" || protocol == "gool-classic",
-                useFixedPeer = !attempt.freshPeer,
-                quickReconnect = false,
+                useFixedPeer = false,
+                quickReconnect = true,
                 noizeOverride = attempt.noize,
-                peerOverride = attempt.peer,
+                peerOverride = null,
                 nat64Override = attempt.nat64,
             )
             // Aether's own validated line (incl. an IR WARP exit) is
@@ -834,83 +803,6 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             delay(1_000)
         }
         return false
-    }
-
-    /** Parallel lane race like UAC PoW: every lane scans/connects
-     *  concurrently on its own SOCKS port; first real-traffic lane
-     *  wins, the rest are stopped. Lane status feeds the home
-     *  "مراحل اتصال" panel. */
-    private suspend fun raceAetherLanes(sni: String, fragment: Boolean): Boolean {
-        data class Lane(val name: String, val tag: String, val protocol: String,
-            val transport: String, val scan: String, val port: Int, val ip: Int)
-        val lanes = listOf(
-            Lane("IPv4", "H2", "masque", "h2", "balanced", 1819, 4),
-            Lane("IPv6", "H2", "masque", "h2", "balanced", 1824, 6),
-            Lane("Scout", "H3", "masque", "h3", "turbo", 1825, 4),
-            Lane("Gool", "H3", "gool", "h3", "balanced", 1826, 4),
-            Lane("WireGuard", "WG", "wg", "none", "balanced", 1827, 4),
-        )
-        // Identities first (sequential) so lanes never register at
-        // the same time into the same files.
-        for (proto in listOf("gool", "wg")) {
-            if (!identityExists(proto)) registerIdentities(proto)
-        }
-        fun publish(status: Map<String, String>) {
-            _lanes.value = lanes.map {
-                ConnectLane(it.name, it.tag, status[it.name] ?: "آزمایش")
-            }
-        }
-        val status = lanes.associate { it.name to "آزمایش" }.toMutableMap()
-        publish(status)
-        LogBus.log(LogSource.SYSTEM,
-            "مسابقه موازی مسیرها: H2·IPv4 + H2·IPv6 + Scout·H3 + Gool + WireGuard هم‌زمان…")
-        val procs = lanes.map { lane ->
-            lane to runCatching {
-                startAether(lane.protocol, lane.scan, sni, lane.transport,
-                    fragment || lane.transport == "h2" || lane.protocol == "wg",
-                    bindPort = lane.port, useFixedPeer = false,
-                    quickReconnect = false,
-                    noizeOverride = if (lane.protocol == "wg") "aggressive" else null,
-                    nat64Override = if (lane.protocol == "gool") "off" else null,
-                    ipVersion = lane.ip)
-            }.getOrNull()
-        }
-        val deadline = System.currentTimeMillis() + 90_000
-        var winner: Pair<Lane, CoreProcess>? = null
-        var winnerMs = 0L
-        while (winner == null && System.currentTimeMillis() < deadline) {
-            val alive = procs.filter { it.second?.isAlive == true }
-            if (alive.isEmpty()) break
-            val results = coroutineScope {
-                alive.map { (lane, proc) ->
-                    async { lane to SocksProbe.probe(lane.port, timeoutMs = 6_000) }
-                }.awaitAll()
-            }
-            for ((lane, ms) in results) {
-                if (ms != null) {
-                    winner = lane to procs.first { it.first == lane }.second!!
-                    winnerMs = ms
-                    break
-                }
-            }
-            if (winner == null) delay(1_500)
-        }
-        if (winner == null) {
-            procs.forEach { it.second?.stop() }
-            lanes.forEach { status[it.name] = "ناموفق" }
-            publish(status)
-            return false
-        }
-        val (lane, proc) = winner
-        procs.forEach { if (it.first != lane) it.second?.stop() }
-        lanes.forEach { status[it.name] = if (it == lane) "آماده" else "—" }
-        publish(status)
-        aether = proc
-        aetherPort = lane.port
-        lastProtocol = lane.protocol
-        LogBus.log(LogSource.SYSTEM,
-            "مسیر برنده: ${lane.tag}·${lane.name} (${winnerMs}ms) — بقیه مسیرها بسته شدند")
-        return true
     }
 
     // ---- Psiphon engine (instead of Xray) ----
@@ -1351,7 +1243,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         // SNI only applies to MASQUE transports (plain MASQUE and Gool's
         // outer MASQUE hop); WireGuard has no TLS ClientHello.
         if (protocol == "masque" || protocol == "gool") {
-            command += listOf("--masque-sni", sni)
+            if (sni.isNotBlank()) command += listOf("--masque-sni", sni)
             if (effTransport == "h2") command += "--h2"
             // HTTP/3 initiator (White Aether opener): STUN / QUIC v2
             // packet before the handshake so DPI sees a call-like UDP
@@ -1447,7 +1339,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         env["AETHER_WG_STALE_SECS"] = "45"
         env["AETHER_WG_VALIDATE_SECS"] = "20"
         if (protocol == "masque" || protocol == "gool") {
-            env["AETHER_MASQUE_SNI"] = sni
+            if (sni.isNotBlank()) env["AETHER_MASQUE_SNI"] = sni
             // Nothing: set no transport env at all -> Aether default.
             if (effTransport == "h2") {
                 env["AETHER_MASQUE_HTTP2"] = "1"
@@ -2326,6 +2218,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         connectJob?.cancel()
         supervisorJob?.cancel()
         teardownAll()
+        _lanes.value = emptyList()
         setState(ConnectionState.Idle)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
