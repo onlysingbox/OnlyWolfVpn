@@ -674,10 +674,15 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 if (ok && adoptScan && scanProcess?.isAlive == true) {
                     val probeMs = SocksProbe.probe(
                         SCAN_SOCKS_PORT, timeoutMs = 8_000)
-                    // Psiphon: a validated MASQUE tunnel is accepted
-                    // even if probe destinations are blocked (pre-108
-                    // behaviour); Psiphon itself is traffic-tested.
-                    if (probeMs != null || engine == "psiphon") {
+                    // A validated scan tunnel is accepted for every
+                    // output even if probe destinations are blocked
+                    // on this network (Irancell log 2027-01-01:
+                    // endpoint found, then the working scan tunnel
+                    // was killed and the pinned reconnect never
+                    // connected). The output engine itself is
+                    // traffic-tested next; if it cannot cross, the
+                    // retry rescans fresh.
+                    if (true) {
                         aether = scanProcess; scanProcess = null
                         aetherPort = SCAN_SOCKS_PORT
                         lastProtocol = autoScanProtocol
@@ -1725,9 +1730,16 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 // when UDP/QUIC is throttled and the heavier "gfw"
                 // noize when "firewall" fails. The old scan was two
                 // short stages, one SNI, one noize, then gave up.
+                // Stage timeouts must cover Aether's own scan
+                // budget (turbo 45s): killing turbo at 15s on a
+                // slow Irancell link restarted hunting before
+                // deep verification could finish (log 2027-01-01:
+                // balanced 2100 candidates, no clean endpoint,
+                // then turbo). H2 also starts turbo (92
+                // candidates), not balanced (2100).
                 val masqueStages = listOf(
-                    Stage("H2 + فرگمنت (chatgpt.com)", "balanced", "firewall", null, 25_000, "h2", sniAt(0)),
-                    Stage("H3 turbo (chatgpt.com)", "turbo", "firewall", null, 15_000, "h3", sniAt(0)),
+                    Stage("H2 turbo + فرگمنت (chatgpt.com)", "turbo", "firewall", null, 50_000, "h2", sniAt(0)),
+                    Stage("H3 turbo (chatgpt.com)", "turbo", "firewall", null, 50_000, "h3", sniAt(0)),
                     Stage("H2 + فرگمنت + نویز gfw", "balanced", "gfw", null, 30_000, "h2", sniAt(1)),
                     Stage("H3 balanced + نویز gfw", "balanced", "gfw", null, 30_000, "h3", sniAt(1)),
                     Stage("H2 ironclad + نویز gfw", "ironclad", "gfw", null, 60_000, "h2", sniAt(2)),
