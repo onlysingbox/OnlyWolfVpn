@@ -765,6 +765,11 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // so MCI is unchanged.
                     add(Attempt("masque", sni, "h2", "balanced", 60_000,
                         freshPeer = true, forceFragment = true, ipVersion = 6))
+                    // Irancell settings: only WireGuard over
+                    // MASQUE (Gool) worked (Omid 2027-01-01).
+                    add(Attempt("gool", sni, "h2", "balanced", 90_000,
+                        freshPeer = true, forceFragment = true,
+                        nat64 = "off", ipVersion = 6))
                     addAll(masqueAttempts("h3", 6, 60_000, "balanced"))
                     add(Attempt("gool", sni, "h3", "balanced", 120_000, freshPeer = true, nat64 = "off"))
                     add(Attempt("wg", sni, "none", "balanced", 75_000,
@@ -1391,7 +1396,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         // MASQUE H3 is what actually connects for Omid (MCI+Irancell);
         // Gool's outer hop is forced to H3 so an H2/Nothing setting
         // cannot break it. Plain MASQUE keeps the user's choice.
-        val effTransport = if (protocol == "gool") "h3" else transport
+        val effTransport = if (protocol == "gool" && transport != "h2") "h3" else transport
         val protocolFlag = when (protocol) {
             "wg" -> "--wg"
             "gool" -> "--gool"
@@ -1730,6 +1735,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     val transport: String? = null,
                     val sniOverride: String? = null,
                     val ipVersion: Int = 4,
+                    val protocolOverride: String? = null,
                 )
                 val sniPool = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "")
                 fun sniAt(i: Int) = sniPool.getOrElse(i) { sni }
@@ -1752,6 +1758,11 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // IPv6 + H2 (Omid 2027-01-01). Second stage:
                     // IPv4 H2 first keeps MCI exactly as before.
                     Stage("IPv6 + H2 + فرگمنت (chatgpt.com)", "balanced", "firewall", null, 35_000, "h2", sniAt(0), ipVersion = 6),
+                    // Irancell: only WireGuard over MASQUE
+                    // (Gool) worked in settings. Third stage, so
+                    // MCI's working first stage is untouched.
+                    Stage("WireGuard روی MASQUE ـ IPv6 + H2", "balanced", "firewall", null, 60_000, "h2", sniAt(0), ipVersion = 6, protocolOverride = "gool"),
+                    Stage("WireGuard روی MASQUE ـ H3", "balanced", "firewall", null, 60_000, "h3", sniAt(0), protocolOverride = "gool"),
                     Stage("H3 turbo (chatgpt.com)", "turbo", "firewall", null, 50_000, "h3", sniAt(0)),
                     Stage("H2 + فرگمنت + نویز gfw", "balanced", "gfw", null, 30_000, "h2", sniAt(1)),
                     Stage("H3 balanced + نویز gfw", "balanced", "gfw", null, 30_000, "h3", sniAt(1)),
@@ -1782,8 +1793,12 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                         LogSource.SYSTEM,
                         "Find Best Endpoint مرحله ${stageIndex + 1}/${stages.size}: ${stage.label}",
                     )
+                    if (stage.protocolOverride != null &&
+                        !identityExists(stage.protocolOverride)) {
+                        registerIdentities(stage.protocolOverride)
+                    }
                     scanProcess = startAether(
-                        protocol, stage.scan, stage.sniOverride ?: sni,
+                        stage.protocolOverride ?: protocol, stage.scan, stage.sniOverride ?: sni,
                         stage.transport ?: transport,
                         fragment || stage.transport == "h2",
                         bindPort = SCAN_SOCKS_PORT,
