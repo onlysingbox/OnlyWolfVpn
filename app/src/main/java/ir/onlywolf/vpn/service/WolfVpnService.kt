@@ -588,8 +588,10 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         // stages, transport, SNI and validation), which saves the
         // winner into the field; the first matching attempt below
         // then connects to that exact endpoint.
-        val autoScanProtocol =
-            if (chosen == "wg" || chosen == "gool-classic") "wg" else "masque"
+        // Auto finds MASQUE only and places it visibly in the
+        // MASQUE field (Omid 2027-01-01); WireGuard endpoint
+        // search stays on its manual button only.
+        val autoScanProtocol = "masque"
         var autoPeer: String? = null
         if (prefs.getBoolean("aether_endpoint_auto", true)) {
             LogBus.log(LogSource.SYSTEM,

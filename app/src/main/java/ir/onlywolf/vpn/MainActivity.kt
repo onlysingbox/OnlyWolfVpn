@@ -221,7 +221,9 @@ private fun WolfApp() {
     val selectedId by store.selectedId.collectAsState(initial = null)
     val state by WolfVpnService.state.collectAsState()
     val endpointScan by WolfVpnService.endpointScan.collectAsState()
-    LaunchedEffect(endpointScan.endpoint, endpointScan.protocol) {
+    // Whole scan state as key: even if auto finds the same MASQUE
+    // endpoint as last time, the visible MASQUE field refreshes.
+    LaunchedEffect(endpointScan) {
         if (endpointScan.endpoint.isNotBlank()) {
             if (endpointScan.protocol == "wg") peerWg = endpointScan.endpoint
             else peerMasque = endpointScan.endpoint
@@ -231,6 +233,11 @@ private fun WolfApp() {
     }
     val scope = rememberCoroutineScope()
     var tab by remember { mutableIntStateOf(0) }
+    LaunchedEffect(tab) {
+        if (tab == 1) {
+            peerMasque = prefs.getString("aether_peer_masque", "") ?: ""
+        }
+    }
     var showAddDialog by remember { mutableStateOf(false) }
 
     fun startVpn(profile: Profile?) {
