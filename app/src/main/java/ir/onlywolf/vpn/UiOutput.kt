@@ -120,6 +120,8 @@ fun OutputScreen(
     torRegion: String,
     onTorRegionChange: (String) -> Unit,
     torBridge: String,
+    torWebTunnelBridges: String,
+    onTorWebTunnelBridgesChange: (String) -> Unit,
     onTorBridgeChange: (String) -> Unit,
     onAddClick: () -> Unit,
     onSelect: (String) -> Unit,
@@ -232,21 +234,31 @@ fun OutputScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    if (fa) "با اتر معمولاً پل لازم نیست؛ اگر تور وصل نشد obfs4 یا snowflake را امتحان کن."
-                    else "Through Aether bridges are usually unneeded; if Tor fails try obfs4 or snowflake.",
+                    if (fa) "خودکار اول WebTunnel و Snowflake را امتحان می‌کند. WebTunnel خط پل می‌خواهد؛ از @GetBridgesBot در تلگرام با /webtunnel بگیر و پایین بچسبان."
+                    else "Auto tries WebTunnel and Snowflake first. WebTunnel needs bridge lines; get them from @GetBridgesBot on Telegram with /webtunnel and paste below.",
                     color = palette.subText, fontSize = 12.sp,
                 )
                 Spacer(Modifier.height(10.dp))
                 CountryDropdown(
                     palette = palette,
                     options = listOf(
-                        "none" to if (fa) "بدون پل" else "No bridge",
-                        "obfs4" to "obfs4",
+                        "none" to if (fa) "خودکار (WebTunnel/Snowflake)" else "Auto (WebTunnel/Snowflake)",
+                        "webtunnel" to "WebTunnel",
                         "snowflake" to "Snowflake",
+                        "obfs4" to "obfs4",
                         "meek" to "Meek (Azure)",
                     ),
                     selected = torBridge,
                     onSelect = onTorBridgeChange,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = torWebTunnelBridges,
+                    onValueChange = onTorWebTunnelBridgesChange,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp),
+                    label = { Text(if (fa) "خط‌های پل WebTunnel (هر خط یکی)" else "WebTunnel bridge lines (one per line)") },
+                    placeholder = { Text("webtunnel [2001:db8::1]:443 FINGERPRINT url=https://… ver=0.0.1") },
+                    minLines = 2, maxLines = 5,
                 )
             }
         }

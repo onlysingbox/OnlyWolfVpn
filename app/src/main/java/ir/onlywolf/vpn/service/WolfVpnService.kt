@@ -471,15 +471,15 @@ class WolfVpnService : VpnService() {
                     // whole attempt through it. Plain guards via
                     // the proxy exit first, then obfs4, then meek.
                     (listOf(
-                        "meek" to "", chosen to torRegion,
-                        "obfs4" to torRegion, "none" to torRegion,
-                        "none" to "",
+                        (if (chosen == "none") "webtunnel" else chosen) to torRegion, "webtunnel" to torRegion,
+                        "meek" to "", "obfs4" to torRegion,
+                        "none" to torRegion, "none" to "",
                     )).distinct().filter { it.first != "snowflake" }
                 } else {
                     (listOf(
-                        chosen to torRegion, "obfs4" to torRegion,
-                        "snowflake" to torRegion, "meek" to "",
-                        "none" to "",
+                        (if (chosen == "none") "webtunnel" else chosen) to torRegion, "webtunnel" to torRegion,
+                        "snowflake" to torRegion, "obfs4" to torRegion,
+                        "meek" to "", "none" to "",
                     )).distinct()
                 }
                 var torOk = false
@@ -1259,7 +1259,7 @@ class WolfVpnService : VpnService() {
         // Bridges: through Aether, Tor guards should be reachable
         // without bridges, but WARP exit + guard filtering can stall
         // bootstrap; built-in PT bridges are the fallback Omid asked
-        // for. PT binary is lyrebird (obfs4/meek_lite/snowflake),
+        // for. PT binary is lyrebird (obfs4/meek_lite/snowflake/webtunnel),
         // built in CI as liblyrebird.so. The PT must also go through
         // the first hop, hence the socks5 proxy in the plugin line.
         val torBridge = bridgeOverride
@@ -1272,6 +1272,14 @@ class WolfVpnService : VpnService() {
                 "obfs4 209.148.46.65:443 74FAD13168806246602538555B5521A0383A1875 cert=ssH+9rP8dG2NLDN2XuFw63hIO/9MNNinLmxQDpVa+7kTOa9/m+tGWT1SmSYpQ9uTBGa6Hw iat-mode=0",
                 "obfs4 45.145.95.6:27015 C5B7CD6946FF10C5B3E89691A7D3F2C122D2117C cert=TD7PbUO0/0k6xYHMPW3vJxICfkMZNdkRrb63Zhl5j9dW3iRGiCx0A7mPhe5T2EDzQ35+Zw iat-mode=0",
             )
+            "webtunnel" -> getSharedPreferences("settings", MODE_PRIVATE)
+                .getString("tor_webtunnel_bridges", "")!!.lines()
+                .map { it.trim().removePrefix("Bridge ").trim() }
+                .filter { it.startsWith("webtunnel ") && it.contains("url=https://") }
+                .also {
+                    if (it.isEmpty()) LogBus.log(LogSource.TOR,
+                        "WebTunnel: خط پل نیست؛ از @GetBridgesBot با /webtunnel بگیر و در خروجی بچسبان")
+                }
             "snowflake" -> listOf(
                 "snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn77.com,www.phpmyadmin.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478,stun:stun.dus.net:3478,stun:stun.epygi.com:3478 utls-imitate=hellorandomizedalpn",
                 "snowflake 192.0.2.4:80 8838024498816A039FCBBAB14E6F40A0843051FA fingerprint=8838024498816A039FCBBAB14E6F40A0843051FA url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn77.com,www.phpmyadmin.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478,stun:stun.dus.net:3478,stun:stun.epygi.com:3478 utls-imitate=hellorandomizedalpn",
@@ -1286,7 +1294,7 @@ class WolfVpnService : VpnService() {
             LogBus.log(LogSource.TOR, "پل تور: $torBridge")
             buildString {
                 append("UseBridges 1\n")
-                append("ClientTransportPlugin obfs4,meek_lite,snowflake socks5 127.0.0.1:")
+                append("ClientTransportPlugin obfs4,meek_lite,snowflake,webtunnel socks5 127.0.0.1:")
                 append(if (proxy != null) FirstHopProxy.BRIDGE_PORT
                        else aetherPort)
                 append(" exec ${ptBin.absolutePath}\n")
