@@ -535,9 +535,30 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             // OpenVPN already established its TUN via openTun().
             return true
         }
+        // HTTP/HTTPS/SOCKS4 first hop and Psiphon/Tor outputs are
+        // TCP-only: hev sending UDP ASSOCIATE (DNS/QUIC) into them
+        // fails and apps stall with no internet although TCP works.
+        // Front them with the TCP/DNS bridge (DNS-over-TCP, other
+        // UDP dropped so apps fall back to TCP). Restarted on every
+        // recovery too, since stopEngines() stops it while TUN is held.
+        val tcpOnly = engine == "psiphon" || engine == "tor" ||
+            (proxy != null && !(proxy.type == "socks5" && proxy.socksVersion == "5"))
+        var tunPort = finalSocksPort
+        if (tcpOnly) {
+            tcpOnlyBridge?.stop()
+            val bridge = TcpOnlySocksBridge(finalSocksPort, engine.uppercase()) {
+                LogBus.log(LogSource.SYSTEM, it)
+            }
+            if (bridge.start()) {
+                tcpOnlyBridge = bridge
+                tunPort = TcpOnlySocksBridge.PORT
+            } else {
+                LogBus.log(LogSource.SYSTEM, "پل TCP/DNS ساخته نشد؛ TUN مستقیم به موتور وصل می‌شود")
+            }
+        }
         if (!tunHeld) {
             setState(ConnectionState.StartingTun)
-            if (!startTun(finalSocksPort)) {
+            if (!startTun(tunPort)) {
                 fail("TUN", "ساخت اینترفیس VPN ناموفق بود")
                 return false
             }
@@ -1542,7 +1563,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         // no opener, unlike the manual modes that connect.
         val transport = if (quick) "h3" else prefs.getString("aether_transport", "auto")
             ?.takeIf { it in listOf("auto", "h2", "h3", "none") } ?: "auto"
-        val fragment = prefs.getBoolean("aether_fragment", false)
+        val fragment = prefs.getBoolean("aether_fragment", false) || protocol == "wg"
         _endpointScan.value = EndpointScanState(
             running = true, protocol = protocol,
             message = (if (phase != null) "$phase\n" else "") + "در حال اسکن ${protocolName(protocol)} برای بهترین اندپوینت… ($scan، ممکن است چند دقیقه طول بکشد)",
@@ -1573,21 +1594,21 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     val timeoutMs: Long,
                 )
                 val stages = if (quick && protocol == "wg") listOf(
-                    Stage("اسکن سریع balanced", "balanced", "balanced", null, 35_000),
+                    Stage("اسکن سریع aggressive", "balanced", "aggressive", null, 40_000),
+                    Stage("اندپوینت ثابت‌شده 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 15_000),
                 ) else if (quick) listOf(
-                    Stage("اسکن turbo سریع", "turbo", null, null, 25_000),
+                    Stage("اسکن turbo سریع", "turbo", null, null, 20_000),
+                    Stage("اسکن balanced", "balanced", null, null, 35_000),
                 ) else if (protocol == "wg") listOf(
-                    Stage("اسکن balanced + نویز balanced", "balanced", "balanced", null, 60_000),
-                    Stage("اسکن thorough + نویز balanced", "thorough", "balanced", null, 90_000),
-                    Stage("پورت 443 روی 162.159.192.1", "balanced", "balanced", "162.159.192.1:443", 20_000),
-                    Stage("پورت 53 روی 188.114.96.1", "balanced", "balanced", "188.114.96.1:53", 20_000),
-                    Stage("پورت 123 روی 188.114.97.1", "balanced", "balanced", "188.114.97.1:123", 20_000),
-                    Stage("پورت 2408 روی 162.159.195.1", "balanced", "aggressive", "162.159.195.1:2408", 20_000),
-                    Stage("اسکن ironclad + نویز aggressive", "ironclad", "aggressive", null, 90_000),
-                    Stage("اسکن stealth + نویز light", "stealth", "light", null, 60_000),
+                    Stage("اسکن balanced + نویز aggressive", "balanced", "aggressive", null, 45_000),
+                    Stage("اندپوینت ثابت‌شده 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 15_000),
+                    Stage("پورت 4500 روی 188.114.97.1", "balanced", "aggressive", "188.114.97.1:4500", 15_000),
+                    Stage("پورت 443 روی 162.159.198.1", "balanced", "aggressive", "162.159.198.1:443", 15_000),
+                    Stage("پورت 53 روی 188.114.98.1", "balanced", "aggressive", "188.114.98.1:53", 15_000),
+                    Stage("اسکن thorough + نویز aggressive", "thorough", "aggressive", null, 60_000),
                 ) else listOf(
-                    Stage("اسکن turbo سریع", "turbo", null, null, 30_000),
-                    Stage("اسکن balanced", "balanced", null, null, 60_000),
+                    Stage("اسکن turbo سریع", "turbo", null, null, 20_000),
+                    Stage("اسکن balanced", "balanced", null, null, 40_000),
                 )
                 var found: String? = null
                 var failReason: String? = null
@@ -1633,7 +1654,8 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                             protocol,
                         )
                         if (validated != null) { found = validated; break }
-                        val ms = SocksProbe.probe(SCAN_SOCKS_PORT, timeoutMs = 3_000)
+                        val ms = if ((System.currentTimeMillis() - stageStart) % 4_000 < 600)
+                            SocksProbe.probe(SCAN_SOCKS_PORT, timeoutMs = 1_500) else null
                         if (ms != null) {
                             found = parseEndpoint(protocol, stageBaseline) ?: stage.peer
                             if (found == null) {
@@ -1641,7 +1663,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                             }
                             break
                         }
-                        delay(2_000)
+                        delay(500)
                     }
                     scanProcess?.stop(); scanProcess = null
                     if (found == null && stageIndex < stages.lastIndex) {

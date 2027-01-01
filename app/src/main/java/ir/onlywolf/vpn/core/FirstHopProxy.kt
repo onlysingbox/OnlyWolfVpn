@@ -416,12 +416,24 @@ object FirstHopProxy {
         for ((host, port) in targets) {
             val started = System.currentTimeMillis()
             try {
-                connectVia(proxy, host, port).use {
+                connectVia(proxy, host, port).use { raw ->
+                    // Real traffic, not just CONNECT: TLS + HTTP answer
+                    // through the proxy, like the output engine will do.
+                    val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
+                        .createSocket(raw, host, port, false) as SSLSocket
+                    tls.soTimeout = 10_000
+                    tls.startHandshake()
+                    tls.outputStream.write(
+                        "GET /generate_204 HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n"
+                            .toByteArray(Charsets.US_ASCII))
+                    tls.outputStream.flush()
+                    val line = tls.inputStream.bufferedReader().readLine()
+                        ?: throw ProxyException("پروکسی وصل شد ولی ترافیک واقعی از آن رد نشد")
                     log("تست پروکسی اول موفق: $host:$port از داخل ${proxy.describe()} " +
-                        "(${System.currentTimeMillis() - started}ms)")
+                        "(${System.currentTimeMillis() - started}ms) $line")
                 }
                 return null
-            } catch (e: ProxyException) {
+            } catch (e: Exception) {
                 errors += "$host:$port ← ${e.message}"
                 log("تست پروکسی اول ناموفق برای $host:$port: ${e.message}")
                 // TCP/auth/TLS failures will repeat for every target;
