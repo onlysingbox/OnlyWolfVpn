@@ -31,7 +31,6 @@ import ir.onlywolf.vpn.core.SniCatalog
 import ir.onlywolf.vpn.core.SocksProbe
 import ir.onlywolf.vpn.core.HttpConnectBridge
 import ir.onlywolf.vpn.core.OpenVpnConfig
-import ir.onlywolf.vpn.core.TcpOnlySocksBridge
 import ir.onlywolf.vpn.core.UdpSocksRelay
 import ir.onlywolf.vpn.core.WireGuardConfig
 import ir.onlywolf.vpn.core.XrayConfig
@@ -197,7 +196,6 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
     @Volatile private var sessionEndpointProtocol: String? = null
     @Volatile private var lastUpstreamUrl: String? = null
     private var proxyBridge: ProxyBridge? = null
-    private var tcpOnlyBridge: TcpOnlySocksBridge? = null
     private var wgRelay: UdpSocksRelay? = null
     private var openVpnThread: com.tim.openvpn.OpenVPNThreadv3? = null
     private var ovpnBridge: HttpConnectBridge? = null
@@ -553,26 +551,14 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             // OpenVPN already established its TUN via openTun().
             return true
         }
-        // HTTP/HTTPS/SOCKS4 first hop and Psiphon/Tor outputs are
-        // TCP-only: hev sending UDP ASSOCIATE (DNS/QUIC) into them
-        // fails and apps stall with no internet although TCP works.
-        // Front them with the TCP/DNS bridge (DNS-over-TCP, other
-        // UDP dropped so apps fall back to TCP). Restarted on every
-        // recovery too, since stopEngines() stops it while TUN is held.
-        val tcpOnly = engine == "psiphon" || engine == "tor"
-        var tunPort = finalSocksPort
-        if (tcpOnly) {
-            tcpOnlyBridge?.stop()
-            val bridge = TcpOnlySocksBridge(finalSocksPort, engine.uppercase()) {
-                LogBus.log(LogSource.SYSTEM, it)
-            }
-            if (bridge.start()) {
-                tcpOnlyBridge = bridge
-                tunPort = TcpOnlySocksBridge.PORT
-            } else {
-                LogBus.log(LogSource.SYSTEM, "پل TCP/DNS ساخته نشد؛ TUN مستقیم به موتور وصل می‌شود")
-            }
-        }
+        // Good builds 106-115: TUN/hev went DIRECTLY to the
+        // Psiphon/Tor SOCKS port. The TCP/DNS bridge added later
+        // (140, re-added 161) made HTTP+Psiphon/Tor show TUN
+        // reconnecting: every DNS query opened a fresh engine
+        // connection through the HTTP first hop, flooding it until
+        // the engine dropped and recovery restarted the tunnel.
+        // hev mapdns already handles DNS; keep the direct path.
+        val tunPort = finalSocksPort
         if (!tunHeld) {
             setState(ConnectionState.StartingTun)
             if (!startTun(tunPort)) {
@@ -638,11 +624,29 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             // minute before connecting (Omid 2027-01-01: once an
             // endpoint is found and connected, stop searching).
             // The manual buttons still scan either field on demand.
+            // Instant connect like before (good builds): a saved
+            // endpoint from the last successful connect is used
+            // immediately, no pre-scan. The pre-scan ran a whole
+            // separate Aether connect, stopped it, then connected
+            // again -- that double connect is why finding the
+            // endpoint felt very slow. Scan only when nothing is
+            // saved; if the saved peer is dead on this network the
+            // first attempt is capped short below and the following
+            // attempts fresh-scan as before.
+            val savedPeer = validPeer(prefs.getString(
+                if (autoScanProtocol == "wg") "aether_peer_wg"
+                else "aether_peer_masque", "") ?: "")
             if (sessionEndpoint != null &&
                 sessionEndpointProtocol == autoScanProtocol) {
                 autoPeer = sessionEndpoint
                 LogBus.log(LogSource.SYSTEM,
                     "اندپوینت این اتصال قبلاً پیدا شده: $autoPeer؛ جستجوی تکراری انجام نمی‌شود تا قطع و وصل دستی")
+            } else if (savedPeer != null) {
+                autoPeer = savedPeer
+                sessionEndpoint = savedPeer
+                sessionEndpointProtocol = autoScanProtocol
+                LogBus.log(LogSource.SYSTEM,
+                    "اندپوینت ذخیره‌شده فوری استفاده می‌شود (بدون اسکن): $autoPeer")
             } else {
                 LogBus.log(LogSource.SYSTEM,
                     "اندپوینت خودکار: مثل دکمه دستی بهترین ${protocolName(autoScanProtocol)} اسکن می‌شود…")
@@ -841,7 +845,13 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                         lines.count { "tunnel considered dead" in it.text } >= 2)
             }
             val trafficOk = awaitTraffic(
-                XrayConfig.AETHER_SOCKS_PORT, attempt.timeoutMs,
+                XrayConfig.AETHER_SOCKS_PORT,
+                // Saved/found peer: connect is fast or it is dead on
+                // this network; cap it so a stale peer cannot burn
+                // the full attempt window before fresh scanning.
+                if (peerForAttempt != null)
+                    minOf(attempt.timeoutMs, 30_000L)
+                else attempt.timeoutMs,
                 earlyAbort = earlyAbort,
             ) { aether?.isAlive == true }
             if (trafficOk) {
@@ -1707,6 +1717,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                         noizeOverride = stage.noize,
                         peerOverride = stage.peer,
                     )
+                    var lastProbeAt = 0L
                     while (System.currentTimeMillis() - stageStart < stage.timeoutMs) {
                         val elapsed = (System.currentTimeMillis() - startedAt) / 1000
                         val lastLine = scanLines(stageBaseline)
@@ -1733,8 +1744,11 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                             protocol,
                         )
                         if (validated != null) { found = validated; break }
-                        val ms = if ((System.currentTimeMillis() - stageStart) % 2_000 < 300)
-                            SocksProbe.probe(SCAN_SOCKS_PORT, timeoutMs = 800) else null
+                        val nowMs = System.currentTimeMillis()
+                        val ms = if (nowMs - lastProbeAt >= 1_500) {
+                            lastProbeAt = nowMs
+                            SocksProbe.probe(SCAN_SOCKS_PORT, timeoutMs = 500)
+                        } else null
                         if (ms != null) {
                             found = parseEndpoint(protocol, stageBaseline) ?: stage.peer
                             if (found == null) {
@@ -2367,7 +2381,6 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         tor?.stop(); tor = null
         runCatching { psiphon?.stop() }; psiphon = null
         psiphonConnected = false
-        tcpOnlyBridge?.stop(); tcpOnlyBridge = null
         proxyBridge?.stop(); proxyBridge = null
         aether?.stop(); aether = null
     }
