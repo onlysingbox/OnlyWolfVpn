@@ -302,73 +302,53 @@ fun SettingsScreen(
         }
         }
 
-        // Aether mode cards (presets); connect circle and
-        // side ovals on Home are unchanged.
+        // Aether settings: automatic best/fastest only (no preset
+        // connection modes). The box shows what is selected.
         if (section == "input") {
         SettingsCard(palette) {
             Column {
-                Text(if (fa) "مدل اتصال Aether" else "Aether connection mode",
+                val autoSelected = aetherProtocol == "auto" &&
+                    aetherTransport == "auto" && aetherScan == "auto"
+                Text(if (fa) "تنظیمات Aether ـ خودکار بهترین و سریع‌ترین" else "Aether settings — auto best & fastest",
                     color = palette.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(4.dp))
-                Text(if (fa) "یک مدل را انتخاب کن؛ پروتکل، ترنسپورت، فرگمنت و اسکن خودکار تنظیم می‌شود"
-                     else "Pick a mode; protocol, transport, fragment and scan are set automatically",
-                    color = palette.subText, fontSize = 12.sp)
-                Spacer(Modifier.height(10.dp))
-                data class Mode(val icon: String, val faT: String, val enT: String,
-                    val faD: String, val enD: String, val proto: String,
-                    val transport: String, val fragment: Boolean, val scan: String)
-                val modes = listOf(
-                    Mode("🤖","خودکار","Auto","همه‌چیز خودکار: پروتکل، ترنسپورت، SNI و اندپوینت بهترین خودش انتخاب می‌شود","Everything auto: protocol, transport, SNI and endpoint pick the best themselves","auto","auto",false,"auto"),
-                    Mode("⚡","سریع","Fast","MASQUE H3 + اسکن turbo؛ کمترین تأخیر","MASQUE H3 + turbo scan; lowest latency","masque","h3",false,"turbo"),
-                    Mode("🛡️","ضد فیلتر","Anti-DPI","اول MASQUE H3 با چرخش SNI، بعد H2 + فرگمنت TLS روی چند اندپوینت","MASQUE H3 SNI rotation first, then H2 + TLS fragment on several endpoints","masque","h2",true,"balanced"),
-                    Mode("🔄","خودکار کامل","Full Auto","MASQUE ← Gool ← WireGuard ← Classic","MASQUE → Gool → WireGuard → Classic","auto","h3",false,"balanced"),
-                    Mode("🐺","Gool","Gool","WireGuard روی MASQUE","WireGuard over MASQUE","gool","h3",true,"balanced"),
-                    Mode("🔐","WireGuard","WireGuard","وایرگارد مستقیم + نویز aggressive + پورت 443/53","Direct WireGuard + aggressive noize + ports 443/53","wg","none",true,"balanced"),
-                )
-                modes.forEach { m ->
-                    val selected = aetherProtocol == m.proto &&
-                        aetherTransport == m.transport && aetherScan == m.scan
-                    Row(
-                        modifier = Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (selected) Cyan.copy(alpha = 0.18f)
-                                        else palette.card)
-                            .border(if (selected) 2.dp else 1.dp,
-                                if (selected) Cyan else palette.subText.copy(alpha = 0.3f),
-                                RoundedCornerShape(14.dp))
-                            .clickable {
-                                onProtocolChange(m.proto)
-                                onTransportChange(m.transport)
-                                onFragmentChange(m.fragment)
-                                onScanChange(m.scan)
-                                if (m.proto == "auto" && m.transport == "auto") {
-                                    onSniChange("")
-                                    onOpenerChange("auto")
-                                    onNat64Change("auto")
-                                }
-                                // NAT64 only works on Gool; Fast/
-                                // Anti-DPI/WireGuard auto-disable it.
-                                if (m.proto !in listOf("gool", "auto")) {
-                                    onNat64Change("off")
-                                } else if (m.proto == "gool") {
-                                    onNat64Change("auto")
-                                }
-                            }
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(m.icon, fontSize = 22.sp)
-                        Spacer(Modifier.size(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(if (fa) m.faT else m.enT, color = palette.text,
-                                fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                            Text(if (fa) m.faD else m.enD,
-                                color = palette.subText, fontSize = 12.sp)
+                Spacer(Modifier.height(8.dp))
+                val boxPrefs = LocalContext.current.getSharedPreferences(
+                    "settings", Context.MODE_PRIVATE)
+                val shownEndpoint = endpointScan.endpoint.ifBlank {
+                    boxPrefs.getString("aether_peer_masque", "") ?: "" }
+                val shownSni = aetherSni.ifBlank {
+                    boxPrefs.getString("aether_best_sni", "") ?: "chatgpt.com" }
+                Column(
+                    modifier = Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (autoSelected) Cyan.copy(alpha = 0.18f) else palette.card)
+                        .border(if (autoSelected) 2.dp else 1.dp,
+                            if (autoSelected) Cyan else palette.subText.copy(alpha = 0.3f),
+                            RoundedCornerShape(14.dp))
+                        .clickable {
+                            onProtocolChange("auto"); onTransportChange("auto")
+                            onScanChange("auto"); onFragmentChange(false)
+                            onSniChange(""); onOpenerChange("auto")
+                            onNat64Change("auto")
                         }
-                        if (selected) Text("✓", color = Cyan, fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(Modifier.height(8.dp))
+                        .padding(12.dp),
+                ) {
+                    Text((if (autoSelected) "✓ " else "") +
+                        if (fa) "🤖 خودکار: بهترین و سریع‌ترین خودش انتخاب می‌شود"
+                        else "🤖 Auto: best & fastest chosen automatically",
+                        color = palette.text, fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        (if (fa) "پروتکل: " else "Protocol: ") + aetherProtocol +
+                        (if (fa) " | ترنسپورت: " else " | Transport: ") + aetherTransport +
+                        (if (fa) " | اسکن: " else " | Scan: ") + aetherScan + "
+" +
+                        "SNI: " + shownSni + "
+" +
+                        (if (fa) "اندپوینت انتخاب‌شده: " else "Selected endpoint: ") +
+                        shownEndpoint.ifBlank { if (fa) "هنگام کانکت پیدا می‌شود" else "found on Connect" },
+                        color = palette.subText, fontSize = 13.sp)
                 }
             }
         }
