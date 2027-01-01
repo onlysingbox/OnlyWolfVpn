@@ -47,6 +47,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import java.io.File
 
 /**
@@ -58,6 +61,8 @@ import java.io.File
  * Kill switch: if a core dies while connected, the TUN stays established
  * and traffic is blackholed — never a silent direct fallback.
  */
+data class ConnectLane(val name: String, val tag: String, val status: String)
+
 data class EndpointScanState(
     val running: Boolean = false,
     val protocol: String = "",
@@ -74,6 +79,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
     private var scanProcess: CoreProcess? = null
 
     private var aether: CoreProcess? = null
+    @Volatile private var aetherPort: Int = XrayConfig.AETHER_SOCKS_PORT
     private var lastOutboundJson: String? = null
     private var lastProtocol: String = "masque"
     private var xray: CoreProcess? = null
@@ -381,7 +387,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 if (!tunHeld && !retrying) fail("Aether", "Aether با هیچ پروتکلی وصل نشد یا تست ترافیک موفق نبود")
                 return false
             }
-            upstreamUrl = "socks5://127.0.0.1:${XrayConfig.AETHER_SOCKS_PORT}"
+            upstreamUrl = "socks5://127.0.0.1:$aetherPort"
         }
 
         // ---- Stage 2: engine ----
@@ -407,7 +413,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 val wgOutbound = prefs.getString("wg_outbound", "") ?: ""
                 val (wgHost, wgPort) = WireGuardConfig.endpointOf(wgOutbound)
                 val firstHopPort = if (proxy != null) FirstHopProxy.BRIDGE_PORT
-                    else XrayConfig.AETHER_SOCKS_PORT
+                    else aetherPort
                 wgRelay?.stop()
                 val relay = UdpSocksRelay(firstHopPort, wgHost, wgPort) {
                     LogBus.log(LogSource.XRAY, it)
@@ -435,7 +441,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             "openvpn" -> {
                 setState(ConnectionState.StartingOpenVpn)
                 val firstHopPort = if (proxy != null) FirstHopProxy.BRIDGE_PORT
-                    else XrayConfig.AETHER_SOCKS_PORT
+                    else aetherPort
                 if (!startOpenVpn(prefs, firstHopPort)) {
                     if (!tunHeld && !retrying) fail("OpenVPN",
                         "OpenVPN از داخل هاپ اول وصل نشد؛ لاگ OpenVPN را ببین")
@@ -502,7 +508,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 }
             }
             else -> { // aether-only
-                finalSocksPort = XrayConfig.AETHER_SOCKS_PORT
+                finalSocksPort = aetherPort
             }
         }
         lastUpstreamUrl = upstreamUrl
@@ -597,6 +603,16 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         // On Connect (UAC-style): quick endpoint search FIRST,
         // MASQUE or WireGuard depending on the chosen protocol,
         // auto-filled into its field, then connect with it.
+        // UAC-style parallel race (Omid's screenshot): H2 IPv4, H2
+        // IPv6, Scout H3, Gool and WireGuard scan/connect AT THE
+        // SAME TIME; first lane with real traffic wins. Sequential
+        // attempts burned minutes on Irancell where UDP/H3 is
+        // throttled while H2 (TCP) passes.
+        if (chosen == "auto") {
+            if (raceAetherLanes(sni, fragment)) return true
+            LogBus.log(LogSource.SYSTEM,
+                "مسابقه موازی مسیرها برنده نداشت؛ تلاش‌های ترتیبی ادامه پیدا می‌کند")
+        }
         if (prefs.getBoolean("aether_endpoint_auto", true)) {
             val scanProtocol = when (chosen) {
                 "wg", "gool-classic" -> "wg"
@@ -820,6 +836,83 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         return false
     }
 
+    /** Parallel lane race like UAC PoW: every lane scans/connects
+     *  concurrently on its own SOCKS port; first real-traffic lane
+     *  wins, the rest are stopped. Lane status feeds the home
+     *  "مراحل اتصال" panel. */
+    private suspend fun raceAetherLanes(sni: String, fragment: Boolean): Boolean {
+        data class Lane(val name: String, val tag: String, val protocol: String,
+            val transport: String, val scan: String, val port: Int, val ip: Int)
+        val lanes = listOf(
+            Lane("IPv4", "H2", "masque", "h2", "balanced", 1819, 4),
+            Lane("IPv6", "H2", "masque", "h2", "balanced", 1824, 6),
+            Lane("Scout", "H3", "masque", "h3", "turbo", 1825, 4),
+            Lane("Gool", "H3", "gool", "h3", "balanced", 1826, 4),
+            Lane("WireGuard", "WG", "wg", "none", "balanced", 1827, 4),
+        )
+        // Identities first (sequential) so lanes never register at
+        // the same time into the same files.
+        for (proto in listOf("gool", "wg")) {
+            if (!identityExists(proto)) registerIdentities(proto)
+        }
+        fun publish(status: Map<String, String>) {
+            _lanes.value = lanes.map {
+                ConnectLane(it.name, it.tag, status[it.name] ?: "آزمایش")
+            }
+        }
+        val status = lanes.associate { it.name to "آزمایش" }.toMutableMap()
+        publish(status)
+        LogBus.log(LogSource.SYSTEM,
+            "مسابقه موازی مسیرها: H2·IPv4 + H2·IPv6 + Scout·H3 + Gool + WireGuard هم‌زمان…")
+        val procs = lanes.map { lane ->
+            lane to runCatching {
+                startAether(lane.protocol, lane.scan, sni, lane.transport,
+                    fragment || lane.transport == "h2" || lane.protocol == "wg",
+                    bindPort = lane.port, useFixedPeer = false,
+                    quickReconnect = false,
+                    noizeOverride = if (lane.protocol == "wg") "aggressive" else null,
+                    nat64Override = if (lane.protocol == "gool") "off" else null,
+                    ipVersion = lane.ip)
+            }.getOrNull()
+        }
+        val deadline = System.currentTimeMillis() + 90_000
+        var winner: Pair<Lane, CoreProcess>? = null
+        var winnerMs = 0L
+        while (winner == null && System.currentTimeMillis() < deadline) {
+            val alive = procs.filter { it.second?.isAlive == true }
+            if (alive.isEmpty()) break
+            val results = coroutineScope {
+                alive.map { (lane, proc) ->
+                    async { lane to SocksProbe.probe(lane.port, timeoutMs = 6_000) }
+                }.awaitAll()
+            }
+            for ((lane, ms) in results) {
+                if (ms != null) {
+                    winner = lane to procs.first { it.first == lane }.second!!
+                    winnerMs = ms
+                    break
+                }
+            }
+            if (winner == null) delay(1_500)
+        }
+        if (winner == null) {
+            procs.forEach { it.second?.stop() }
+            lanes.forEach { status[it.name] = "ناموفق" }
+            publish(status)
+            return false
+        }
+        val (lane, proc) = winner
+        procs.forEach { if (it.first != lane) it.second?.stop() }
+        lanes.forEach { status[it.name] = if (it == lane) "آماده" else "—" }
+        publish(status)
+        aether = proc
+        aetherPort = lane.port
+        lastProtocol = lane.protocol
+        LogBus.log(LogSource.SYSTEM,
+            "مسیر برنده: ${lane.tag}·${lane.name} (${winnerMs}ms) — بقیه مسیرها بسته شدند")
+        return true
+    }
+
     // ---- Psiphon engine (instead of Xray) ----
 
     /** Psiphon: the chosen country itself must connect (Omid:
@@ -1035,7 +1128,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         val dir = File(filesDir, "tor").apply { mkdirs() }
         val torrc = File(dir, "torrc")
         val upstream = if (proxy == null) {
-            "Socks5Proxy 127.0.0.1:${XrayConfig.AETHER_SOCKS_PORT}\n"
+            "Socks5Proxy 127.0.0.1:$aetherPort\n"
         } else {
             // Through the local bridge: Tor itself cannot do HTTPS-TLS
             // or SOCKS4-auth proxies, the bridge can.
@@ -1083,7 +1176,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 append("UseBridges 1\n")
                 append("ClientTransportPlugin obfs4,meek_lite,snowflake socks5 127.0.0.1:")
                 append(if (proxy != null) FirstHopProxy.BRIDGE_PORT
-                       else XrayConfig.AETHER_SOCKS_PORT)
+                       else aetherPort)
                 append(" exec ${ptBin.absolutePath}\n")
                 bridgeLines.forEach { append("Bridge $it\n") }
             }
@@ -1209,6 +1302,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         noizeOverride: String? = null,
         peerOverride: String? = null,
         nat64Override: String? = null,
+        ipVersion: Int = 4,
     ): CoreProcess {
         val dir = File(filesDir, "aether").apply { mkdirs() }
         val bin = File(applicationInfo.nativeLibraryDir, "libaether.so")
@@ -1239,7 +1333,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         val noize = noizeOverride ?: if (protocol == "masque" || protocol == "gool") "firewall" else "aggressive"
         val command = mutableListOf(
             bin.absolutePath,
-            protocolFlag, "--scan", scanFlag, "-4",
+            protocolFlag, "--scan", scanFlag, "-$ipVersion",
             "--noize", noize,
             "--bind", "127.0.0.1:$bindPort",
         )
@@ -1335,7 +1429,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             // registration happens only once.
             "AETHER_PROTOCOL" to if (protocol == "gool-classic") "gool" else protocol,
             "AETHER_SCAN" to scanFlag,
-            "AETHER_IP" to "4",
+            "AETHER_IP" to ipVersion.toString(),
             "AETHER_NOIZE" to noize,
             "AETHER_CONFIG" to File(dir, "aether.toml").absolutePath,
             "AETHER_WG_CONFIG" to File(dir, "aether.toml").absolutePath,
@@ -1742,7 +1836,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
     private fun startXray(outboundJson: String, firstHopOutboundJson: String? = null) {
         val dir = File(filesDir, "xray").apply { mkdirs() }
         val configFile = File(dir, "config.json")
-        configFile.writeText(XrayConfig.build(outboundJson, firstHopOutboundJson))
+        configFile.writeText(XrayConfig.build(outboundJson, firstHopOutboundJson, aetherPort))
         val bin = File(applicationInfo.nativeLibraryDir, "libxray.so")
         xray = CoreProcess(
             source = LogSource.XRAY,
@@ -2417,6 +2511,9 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         val state: StateFlow<ConnectionState> = _state.asStateFlow()
         private val _connectedAtMs = MutableStateFlow(0L)
         val connectedAtMsFlow: StateFlow<Long> = _connectedAtMs.asStateFlow()
+
+        private val _lanes = MutableStateFlow<List<ConnectLane>>(emptyList())
+        val lanes: StateFlow<List<ConnectLane>> = _lanes.asStateFlow()
 
         private val _endpointScan = MutableStateFlow(EndpointScanState())
         val endpointScan: StateFlow<EndpointScanState> = _endpointScan.asStateFlow()

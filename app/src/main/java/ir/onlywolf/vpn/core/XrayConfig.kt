@@ -17,7 +17,8 @@ object XrayConfig {
      * Aether SOCKS5 by default, or the user's first-hop HTTP/HTTPS/SOCKS5
      * proxy. Tag is forced to "aether" so dialerProxy stays the same.
      */
-    fun build(profileOutboundJson: String, firstHopOutboundJson: String? = null): String {
+    fun build(profileOutboundJson: String, firstHopOutboundJson: String? = null,
+              aetherPort: Int = AETHER_SOCKS_PORT): String {
         val proxy = JSONObject(profileOutboundJson)
         proxy.put("tag", "proxy")
         // WireGuard outbound dials UDP itself and must NOT get
@@ -46,7 +47,7 @@ object XrayConfig {
                 .put("tag", "aether")
                 .put("protocol", "socks")
                 .put("settings", JSONObject().put("servers", JSONArray().put(
-                    JSONObject().put("address", "127.0.0.1").put("port", AETHER_SOCKS_PORT)
+                    JSONObject().put("address", "127.0.0.1").put("port", aetherPort)
                 )))
         }
 
