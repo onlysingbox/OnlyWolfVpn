@@ -634,29 +634,18 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             // minute before connecting (Omid 2027-01-01: once an
             // endpoint is found and connected, stop searching).
             // The manual buttons still scan either field on demand.
-            // Instant connect like before (good builds): a saved
-            // endpoint from the last successful connect is used
-            // immediately, no pre-scan. The pre-scan ran a whole
-            // separate Aether connect, stopped it, then connected
-            // again -- that double connect is why finding the
-            // endpoint felt very slow. Scan only when nothing is
-            // saved; if the saved peer is dead on this network the
-            // first attempt is capped short below and the following
-            // attempts fresh-scan as before.
-            val savedPeer = validPeer(prefs.getString(
-                if (autoScanProtocol == "wg") "aether_peer_wg"
-                else "aether_peer_masque", "") ?: "")
+            // Auto endpoint MUST actually search on Connect
+            // (Omid 2027-01-01: auto does not work). The saved-peer
+            // shortcut never scanned: it reused a stale endpoint
+            // from a previous network and announced it as found.
+            // Only an endpoint already found AND connected in this
+            // session is reused (no repeated search until manual
+            // disconnect + reconnect, as he asked).
             if (sessionEndpoint != null &&
                 sessionEndpointProtocol == autoScanProtocol) {
                 autoPeer = sessionEndpoint
                 LogBus.log(LogSource.SYSTEM,
                     "اندپوینت این اتصال قبلاً پیدا شده: $autoPeer؛ جستجوی تکراری انجام نمی‌شود تا قطع و وصل دستی")
-            } else if (savedPeer != null) {
-                autoPeer = savedPeer
-                sessionEndpoint = savedPeer
-                sessionEndpointProtocol = autoScanProtocol
-                LogBus.log(LogSource.SYSTEM,
-                    "اندپوینت ذخیره‌شده فوری استفاده می‌شود (بدون اسکن): $autoPeer")
             } else {
                 LogBus.log(LogSource.SYSTEM,
                     "اندپوینت خودکار: مثل دکمه دستی بهترین ${protocolName(autoScanProtocol)} اسکن می‌شود…")
