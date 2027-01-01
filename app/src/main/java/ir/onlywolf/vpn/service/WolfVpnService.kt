@@ -134,6 +134,7 @@ class WolfVpnService : VpnService() {
         when (intent.action) {
             ACTION_CONNECT -> {
                 sessionEndpoint = null; sessionEndpointProtocol = null
+                failedAetherPaths.clear(); currentAetherPath = null
                 val outbound = intent.getStringExtra(EXTRA_OUTBOUND_JSON) ?: ""
                 getSharedPreferences("settings", MODE_PRIVATE).edit()
                     .putBoolean("want_connected", true)
@@ -194,6 +195,24 @@ class WolfVpnService : VpnService() {
     @Volatile private var sessionEndpoint: String? = null
     @Volatile private var sessionEndpointProtocol: String? = null
     @Volatile private var lastUpstreamUrl: String? = null
+    // Aether paths (protocol/transport/ip) that connected but whose
+    // output engine (Psiphon/Tor/Xray) could not cross. Retrying the
+    // SAME path forever is why Aether showed connected on Irancell
+    // and MCI while every output failed (Omid 2027-01-01): the next
+    // retry must take the NEXT Aether path instead.
+    private val failedAetherPaths = mutableSetOf<String>()
+    @Volatile private var currentAetherPath: String? = null
+    @Volatile private var lastScanPath: String? = null
+
+    private fun markAetherPathFailed() {
+        currentAetherPath?.let { path ->
+            if (failedAetherPaths.add(path)) {
+                LogBus.log(LogSource.SYSTEM,
+                    "مسیر اتر $path وصل شد ولی خروجی از آن رد نشد؛ تلاش بعدی مسیر دیگری می‌گیرد")
+            }
+        }
+        sessionEndpoint = null; sessionEndpointProtocol = null
+    }
     private var proxyBridge: ProxyBridge? = null
     private var wgRelay: UdpSocksRelay? = null
     @Volatile private var fatalConfigError: String? = null
@@ -387,6 +406,7 @@ class WolfVpnService : VpnService() {
                         xray?.isAlive == true &&
                             (proxy != null || aether?.isAlive == true)
                     }) {
+                    if (proxy == null) markAetherPathFailed()
                     if (!tunHeld && !retrying) fail("Xray", "Xray از داخل هاپ اول به سرور وصل نشد")
                     return false
                 }
@@ -416,6 +436,7 @@ class WolfVpnService : VpnService() {
                         xray?.isAlive == true &&
                             (proxy != null || aether?.isAlive == true)
                     }) {
+                    if (proxy == null) markAetherPathFailed()
                     if (!tunHeld && !retrying) fail("WireGuard",
                         "وایرگارد از داخل هاپ اول به سرور وصل نشد")
                     return false
@@ -425,8 +446,9 @@ class WolfVpnService : VpnService() {
                 setState(ConnectionState.StartingPsiphon)
                 if (!startPsiphon(upstreamUrl)) {
                     // Next retry must fresh-scan + adopt a new Aether
-                    // tunnel, not reuse this session endpoint.
-                    sessionEndpoint = null; sessionEndpointProtocol = null
+                    // tunnel on a DIFFERENT path, not reuse this one.
+                    if (proxy == null) markAetherPathFailed()
+                    else { sessionEndpoint = null; sessionEndpointProtocol = null }
                     if (!tunHeld && !retrying) fail("Psiphon", "سایفون از داخل هاپ اول وصل نشد")
                     return false
                 }
@@ -479,7 +501,8 @@ class WolfVpnService : VpnService() {
                     delay(2_000)
                 }
                 if (!torOk) {
-                    sessionEndpoint = null; sessionEndpointProtocol = null
+                    if (proxy == null) markAetherPathFailed()
+                    else { sessionEndpoint = null; sessionEndpointProtocol = null }
                     if (!tunHeld && !retrying) fail("Tor", "تور از داخل هاپ اول وصل نشد")
                     return false
                 }
@@ -640,6 +663,7 @@ class WolfVpnService : VpnService() {
                     // let the normal attempts try other
                     // protocols/transports fresh.
                     if (probeMs != null) {
+                        currentAetherPath = lastScanPath
                         aether = scanProcess; scanProcess = null
                         aetherPort = SCAN_SOCKS_PORT
                         lastProtocol = prefs.getString(
@@ -839,10 +863,17 @@ class WolfVpnService : VpnService() {
                 }
             }
         }
-        for ((index, attempt) in attempts.withIndex()) {
+        val liveAttempts = attempts.filter {
+            "${it.protocol}/${it.transport}/${it.ipVersion}" !in failedAetherPaths
+        }.ifEmpty {
+            // Every path already failed once: start over rather
+            // than never trying again.
+            failedAetherPaths.clear(); attempts
+        }
+        for ((index, attempt) in liveAttempts.withIndex()) {
             val protocol = attempt.protocol
             LogBus.log(LogSource.SYSTEM,
-                "تلاش Aether ${index + 1}/${attempts.size}: " +
+                "تلاش Aether ${index + 1}/${liveAttempts.size}: " +
                     "${protocolName(protocol)} اسکن=${attempt.scan} " +
                     "SNI=${attempt.sni} ترنسپورت=${attempt.transport.uppercase()}" +
                     if (fragment && attempt.transport == "h2") " + Fragment" else "")
@@ -934,6 +965,8 @@ class WolfVpnService : VpnService() {
                             "بهترین SNI این شبکه: ${attempt.sni}")
                     }
                     lastProtocol = protocol
+                    currentAetherPath =
+                        "$protocol/${attempt.transport}/${attempt.ipVersion}"
                     prefs.edit().putString("aether_last_protocol", protocol)
                         .putString("aether_last_transport", attempt.transport).apply()
                     LogBus.log(LogSource.SYSTEM,
@@ -951,6 +984,8 @@ class WolfVpnService : VpnService() {
                 LogBus.log(LogSource.SYSTEM,
                     "Aether MASQUE validated شد؛ برای سایفون قبول است و تست ترافیک روی خود سایفون انجام می‌شود")
                 lastProtocol = protocol
+                currentAetherPath =
+                    "$protocol/${attempt.transport}/${attempt.ipVersion}"
                 return true
             } else {
                 if (validated()) LogBus.log(LogSource.SYSTEM,
@@ -958,7 +993,7 @@ class WolfVpnService : VpnService() {
                         "این اتصال قبول نیست (اینترنت ندارد) و تلاش بعدی انجام می‌شود")
                 LogBus.log(LogSource.SYSTEM,
                     "پروتکل ${protocolName(protocol)} جواب نداد" +
-                        if (index < attempts.lastIndex) "؛ تلاش بعدی…" else "")
+                        if (index < liveAttempts.lastIndex) "؛ تلاش بعدی…" else "")
             }
             aether?.stop(); aether = null
             delay(1_000)
@@ -1809,7 +1844,16 @@ class WolfVpnService : VpnService() {
                         masqueStagesBase[1], masqueStagesBase[0],
                         masqueStagesBase[2], masqueStagesBase[4],
                         masqueStagesBase[3],
-                    ) + masqueStagesBase.drop(5) else masqueStagesBase
+                    ) + masqueStagesBase.drop(5)
+                    else listOf(
+                        // MCI/Wi-Fi: plain MASQUE H3 first, the path
+                        // Psiphon/Tor/Xray crossed in the good builds
+                        // 106-115. H2-first scan adoption (build 172+)
+                        // connected Aether but outputs did not cross.
+                        masqueStagesBase[4], masqueStagesBase[0],
+                        masqueStagesBase[1], masqueStagesBase[3],
+                        masqueStagesBase[2],
+                    ) + masqueStagesBase.drop(5)
                 // Fast + accurate: the endpoint already saved in
                 // the field is tested FIRST as a forced peer
                 // (15s). That is the same endpoint the manual
@@ -1860,10 +1904,20 @@ class WolfVpnService : VpnService() {
                     Stage("اسکن thorough IPv6 + نویز aggressive", "thorough", "aggressive", null, 40_000, ipVersion = 6),
                     Stage("اسکن thorough IPv4 + نویز aggressive", "thorough", "aggressive", null, 40_000),
                 ) else masqueStages
-                val stages = if (protocol == "wg")
+                val stagesAll = if (protocol == "wg")
                     listOfNotNull(savedStage) +
                         stagesRaw.filter { it.peer != savedPeer }
                     else stagesRaw
+                // Psiphon cannot cross Gool (build 111 regression):
+                // never adopt a Gool scan tunnel for it. On auto
+                // connect, skip Aether paths an output already
+                // failed to cross; manual scan stays unfiltered.
+                val stages = stagesAll.filter { stage ->
+                    !(engine == "psiphon" && stage.protocolOverride == "gool") &&
+                        (!quick || "${stage.protocolOverride ?: protocol}/" +
+                            "${stage.transport ?: transport}/${stage.ipVersion}"
+                            !in failedAetherPaths)
+                }.ifEmpty { failedAetherPaths.clear(); stagesAll }
                 var found: String? = null
                 var failReason: String? = null
                 // Auto must not give up after one pass and force
@@ -1927,6 +1981,8 @@ class WolfVpnService : VpnService() {
                             protocol,
                         )
                         if (validated != null) { found = validated
+                            lastScanPath = "${stage.protocolOverride ?: protocol}/" +
+                                "${stage.transport ?: transport}/${stage.ipVersion}" 
                             prefs.edit().putString("aether_last_protocol",
                                 stage.protocolOverride ?: protocol)
                                 .putString("aether_last_transport",
@@ -1938,6 +1994,8 @@ class WolfVpnService : VpnService() {
                             SocksProbe.probe(SCAN_SOCKS_PORT, timeoutMs = 500)
                         } else null
                         if (ms != null) {
+                            lastScanPath = "${stage.protocolOverride ?: protocol}/" +
+                                "${stage.transport ?: transport}/${stage.ipVersion}"
                             found = parseEndpoint(protocol, stageBaseline) ?: stage.peer
                             if (found == null) {
                                 failReason = "تونل وصل شد (${ms}ms) ولی اندپوینت از لاگ خوانده نشد"
@@ -2458,6 +2516,7 @@ class WolfVpnService : VpnService() {
 
     private fun disconnect(userInitiated: Boolean) {
         sessionEndpoint = null; sessionEndpointProtocol = null
+        failedAetherPaths.clear(); currentAetherPath = null
         if (userInitiated) getSharedPreferences("settings", MODE_PRIVATE).edit()
             .putBoolean("want_connected", false).apply()
         releaseLocks()

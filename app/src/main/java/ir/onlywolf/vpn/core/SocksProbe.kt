@@ -5,31 +5,39 @@ import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 /**
  * Real-traffic probe through a local SOCKS5 proxy.
  *
- * Raw SOCKS5 with the destination as a DOMAIN name (ATYP=3): the
- * previous HttpURLConnection probe resolved the probe hostname
- * locally first, so on networks where local DNS is filtered every
- * engine (Xray/Psiphon/Tor/WireGuard) looked dead even when the
- * tunnel itself carried traffic. Here DNS happens inside the
- * tunnel, exactly like the output engines do. Any HTTP answer at
- * all proves bytes crossed; plain HTTP targets avoid TLS/SNI
- * filtering of the probe itself.
+ * Raw SOCKS5 with the destination as a DOMAIN name (ATYP=3): DNS
+ * happens inside the tunnel, exactly like the output engines do,
+ * so filtered local DNS cannot make a healthy tunnel look dead.
+ *
+ * HTTPS targets first: build 192 probed plain HTTP only, and
+ * Psiphon/Tor/Xray exits that block or intercept port 80 then
+ * looked dead even when the engine itself had connected through
+ * Aether (Omid 2027-01-01: Aether connects on Irancell and MCI,
+ * Psiphon/Tor/Xray through it do not). A TLS handshake plus any
+ * HTTP answer proves bytes crossed; plain HTTP stays as fallback
+ * for exits that break the HTTPS probes.
  */
 object SocksProbe {
+    private data class Target(val host: String, val path: String, val tls: Boolean)
+
     private val TARGETS = listOf(
-        "connectivitycheck.gstatic.com" to "/generate_204",
-        "cp.cloudflare.com" to "/generate_204",
-        "neverssl.com" to "/",
-        "www.cloudflare.com" to "/cdn-cgi/trace",
+        Target("www.cloudflare.com", "/cdn-cgi/trace", tls = true),
+        Target("cp.cloudflare.com", "/generate_204", tls = true),
+        Target("www.google.com", "/generate_204", tls = true),
+        Target("connectivitycheck.gstatic.com", "/generate_204", tls = false),
+        Target("neverssl.com", "/", tls = false),
     )
 
     suspend fun probe(socksPort: Int, timeoutMs: Int = 10_000): Long? =
         withContext(Dispatchers.IO) {
-            for ((host, path) in TARGETS) {
-                probeTarget(socksPort, host, path, timeoutMs)
+            for (target in TARGETS) {
+                probeTarget(socksPort, target, timeoutMs)
                     ?.let { return@withContext it }
             }
             null
@@ -47,24 +55,27 @@ object SocksProbe {
     }
 
     private fun probeTarget(
-        socksPort: Int, host: String, path: String, timeoutMs: Int,
+        socksPort: Int, target: Target, timeoutMs: Int,
     ): Long? {
         val start = System.currentTimeMillis()
         var socket: Socket? = null
         return try {
-            socket = Socket()
-            socket.tcpNoDelay = true
-            socket.connect(InetSocketAddress("127.0.0.1", socksPort), timeoutMs)
-            socket.soTimeout = timeoutMs
-            val out = socket.getOutputStream()
-            val inp = socket.getInputStream()
+            val raw = Socket()
+            socket = raw
+            raw.tcpNoDelay = true
+            raw.connect(InetSocketAddress("127.0.0.1", socksPort), timeoutMs)
+            raw.soTimeout = timeoutMs
+            val out = raw.getOutputStream()
+            val inp = raw.getInputStream()
             // Greeting: no-auth only (our local cores).
             out.write(byteArrayOf(5, 1, 0)); out.flush()
             val greet = readFully(inp, 2)
             if (greet[0].toInt() != 5 || greet[1].toInt() != 0) return null
-            val domain = host.toByteArray(Charsets.US_ASCII)
+            val port = if (target.tls) 443 else 80
+            val domain = target.host.toByteArray(Charsets.US_ASCII)
             out.write(byteArrayOf(5, 1, 0, 3, domain.size.toByte()) + domain +
-                byteArrayOf(0, 80)); out.flush()
+                byteArrayOf((port shr 8).toByte(), (port and 0xFF).toByte()))
+            out.flush()
             val head = readFully(inp, 4)
             if (head[0].toInt() != 5 || head[1].toInt() != 0) return null
             when (head[3].toInt() and 0xFF) {
@@ -74,11 +85,21 @@ object SocksProbe {
                 4 -> readFully(inp, 18)
                 else -> return null
             }
-            out.write(("GET $path HTTP/1.1\r\nHost: $host\r\n" +
-                "User-Agent: OnlyWolfVpn\r\nConnection: close\r\n\r\n")
-                .toByteArray(Charsets.US_ASCII)); out.flush()
+            val conn: Socket = if (target.tls) {
+                val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
+                    .createSocket(raw, target.host, port, true) as SSLSocket
+                socket = ssl
+                ssl.soTimeout = timeoutMs
+                ssl.startHandshake()
+                ssl
+            } else raw
+            conn.getOutputStream().apply {
+                write(("GET ${target.path} HTTP/1.1\r\nHost: ${target.host}\r\n" +
+                    "User-Agent: OnlyWolfVpn\r\nConnection: close\r\n\r\n")
+                    .toByteArray(Charsets.US_ASCII)); flush()
+            }
             val buf = ByteArray(1024)
-            val n = inp.read(buf)
+            val n = conn.getInputStream().read(buf)
             if (n <= 0) return null
             val text = String(buf, 0, n, Charsets.US_ASCII)
             if (text.startsWith("HTTP/")) System.currentTimeMillis() - start
