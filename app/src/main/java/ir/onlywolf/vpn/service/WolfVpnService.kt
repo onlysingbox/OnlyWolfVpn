@@ -1571,8 +1571,7 @@ class WolfVpnService : VpnService() {
             protocol == "wg"
         _endpointScan.value = EndpointScanState(
             running = true, protocol = protocol,
-            message = (if (phase != null) "$phase
-" else "") +
+            message = (if (phase != null) "$phase\n" else "") +
                 "در حال اسکن ${protocolName(protocol)} با خود اتر CluvexStudio…",
         )
         LogBus.log(LogSource.SYSTEM,
@@ -1623,8 +1622,7 @@ class WolfVpnService : VpnService() {
             scanProcess?.stop(); scanProcess = null
             _endpointScan.value = EndpointScanState(
                 running = phase != null, protocol = protocol,
-                message = (if (phase != null) "$phase تمام شد
-" else "") +
+                message = (if (phase != null) "$phase تمام شد\n" else "") +
                     "خطای ${protocolName(protocol)}: ${e.message ?: e.javaClass.simpleName}",
             )
             return false
@@ -1632,8 +1630,7 @@ class WolfVpnService : VpnService() {
         if (found == null) {
             _endpointScan.value = EndpointScanState(
                 running = phase != null, protocol = protocol,
-                message = (if (phase != null) "$phase تمام شد
-" else "") +
+                message = (if (phase != null) "$phase تمام شد\n" else "") +
                     "اندپوینت ${protocolName(protocol)} پیدا نشد؛ اتر روی این شبکه گیت‌وی سالمی پیدا نکرد",
             )
             LogBus.log(LogSource.SYSTEM,
@@ -1649,8 +1646,7 @@ class WolfVpnService : VpnService() {
             .apply()
         _endpointScan.value = EndpointScanState(
             running = phase != null, protocol = protocol, endpoint = found,
-            message = (if (phase != null) "$phase تمام شد ✓
-" else "") +
+            message = (if (phase != null) "$phase تمام شد ✓\n" else "") +
                 "بهترین اندپوینت ${protocolName(protocol)} پیدا و در فیلد خودش ذخیره شد: $found",
         )
         LogBus.log(LogSource.SYSTEM, "Find Best Endpoint: $found ذخیره شد")
