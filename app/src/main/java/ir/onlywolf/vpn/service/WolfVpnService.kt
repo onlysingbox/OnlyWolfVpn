@@ -2582,7 +2582,12 @@ class WolfVpnService : VpnService() {
                             "پروب سلامت تونل ناموفق ($probeFailures)؛ " +
                                 "منتظر اتصال مجدد داخلی Aether…",
                         )
-                        val threshold = 12 // 12x15s=3min of real silence before teardown
+                        // 4x15s=1min of real silence (probe failed AND
+                        // no app traffic flowing) before reconnect:
+                        // 3 minutes left a dead server showing
+                        // connected while apps hung (Omid
+                        // 2027-01-01: stability/disconnect-reconnect).
+                        val threshold = 4
                         if (probeFailures >= threshold) {
                             reason = "ترافیک تونل قطع شد ($threshold پروب ناموفق)"
                         }
