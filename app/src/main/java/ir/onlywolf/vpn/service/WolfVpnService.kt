@@ -1716,21 +1716,28 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     val noize: String?, val peer: String?,
                     val timeoutMs: Long,
                     val transport: String? = null,
+                    val sniOverride: String? = null,
+                )
+                val sniPool = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "")
+                fun sniAt(i: Int) = sniPool.getOrElse(i) { sni }
+                // Irancell (UAC/Cluvex comparison): UAC tries H2 and
+                // H3 paths until one answers; Cluvex guide says H2
+                // when UDP/QUIC is throttled and the heavier "gfw"
+                // noize when "firewall" fails. The old scan was two
+                // short stages, one SNI, one noize, then gave up.
+                val masqueStages = listOf(
+                    Stage("H2 + فرگمنت (chatgpt.com)", "balanced", "firewall", null, 25_000, "h2", sniAt(0)),
+                    Stage("H3 turbo (chatgpt.com)", "turbo", "firewall", null, 15_000, "h3", sniAt(0)),
+                    Stage("H2 + فرگمنت + نویز gfw", "balanced", "gfw", null, 30_000, "h2", sniAt(1)),
+                    Stage("H3 balanced + نویز gfw", "balanced", "gfw", null, 30_000, "h3", sniAt(1)),
+                    Stage("H2 ironclad + نویز gfw", "ironclad", "gfw", null, 60_000, "h2", sniAt(2)),
                 )
                 val stages = if (quick && protocol == "wg") listOf(
                     Stage("اندپوینت ثابت‌شده 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 25_000),
                     Stage("اسکن سریع aggressive", "balanced", "aggressive", null, 25_000),
                     Stage("اسکن سریع balanced", "balanced", "balanced", null, 20_000),
-                ) else if (quick && engine == "psiphon") listOf(
-                    // Irancell: H2/TCP answers where H3 hunting
-                    // stalls; H3 stages remain as fallback.
-                    Stage("اسکن سریع H2", "balanced", null, null, 18_000, "h2"),
-                    Stage("اسکن turbo سریع H3", "turbo", null, null, 15_000, "h3"),
-                    Stage("اسکن balanced H3", "balanced", null, null, 25_000, "h3"),
-                ) else if (quick) listOf(
-                    Stage("اسکن turbo سریع", "turbo", null, null, 15_000),
-                    Stage("اسکن balanced", "balanced", null, null, 25_000),
-                ) else if (protocol == "wg") listOf(
+                ) else if (protocol == "masque") masqueStages
+                else if (protocol == "wg") listOf(
                     Stage("اندپوینت ثابت‌شده 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 25_000),
                     Stage("اسکن balanced + نویز aggressive", "balanced", "aggressive", null, 30_000),
                     Stage("اسکن balanced + نویز balanced", "balanced", "balanced", null, 30_000),
@@ -1739,10 +1746,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     Stage("پورت 123 روی 188.114.99.1", "balanced", "aggressive", "188.114.99.1:123", 10_000),
                     Stage("پورت 2408 روی 162.159.199.1", "balanced", "aggressive", "162.159.199.1:2408", 10_000),
                     Stage("اسکن thorough + نویز aggressive", "thorough", "aggressive", null, 40_000),
-                ) else listOf(
-                    Stage("اسکن turbo سریع", "turbo", null, null, 15_000),
-                    Stage("اسکن balanced", "balanced", null, null, 30_000),
-                )
+                ) else masqueStages
                 var found: String? = null
                 var failReason: String? = null
                 for ((stageIndex, stage) in stages.withIndex()) {
@@ -1754,7 +1758,8 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                         "Find Best Endpoint مرحله ${stageIndex + 1}/${stages.size}: ${stage.label}",
                     )
                     scanProcess = startAether(
-                        protocol, stage.scan, sni, stage.transport ?: transport,
+                        protocol, stage.scan, stage.sniOverride ?: sni,
+                        stage.transport ?: transport,
                         fragment || stage.transport == "h2",
                         bindPort = SCAN_SOCKS_PORT,
                         useFixedPeer = false,
