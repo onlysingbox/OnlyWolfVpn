@@ -464,6 +464,9 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             "psiphon" -> {
                 setState(ConnectionState.StartingPsiphon)
                 if (!startPsiphon(upstreamUrl)) {
+                    // Next retry must fresh-scan + adopt a new Aether
+                    // tunnel, not reuse this session endpoint.
+                    sessionEndpoint = null; sessionEndpointProtocol = null
                     if (!tunHeld && !retrying) fail("Psiphon", "سایفون از داخل هاپ اول وصل نشد")
                     return false
                 }
@@ -516,6 +519,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     delay(2_000)
                 }
                 if (!torOk) {
+                    sessionEndpoint = null; sessionEndpointProtocol = null
                     if (!tunHeld && !retrying) fail("Tor", "تور از داخل هاپ اول وصل نشد")
                     return false
                 }
@@ -649,13 +653,49 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             } else {
                 LogBus.log(LogSource.SYSTEM,
                     "اندپوینت خودکار: مثل دکمه دستی بهترین ${protocolName(autoScanProtocol)} اسکن می‌شود…")
-                val ok = scanEndpointOnce(autoScanProtocol, quick = true)
+                // The scan process IS a connected Aether tunnel.
+                // Killing it and reconnecting pinned to the found
+                // endpoint (often with a different transport than
+                // the stage that found it) is why the endpoint was
+                // found but Psiphon/Tor then never connected.
+                // Good builds kept ONE Aether process: adopt the
+                // scan tunnel itself as the first hop.
+                val adoptScan = chosen == "auto" ||
+                    chosen == autoScanProtocol
+                val ok = scanEndpointOnce(autoScanProtocol, quick = true,
+                    keepAliveOnSuccess = adoptScan)
                 autoPeer = if (ok) validPeer(prefs.getString(
                     if (autoScanProtocol == "wg") "aether_peer_wg"
                     else "aether_peer_masque", "") ?: "") else null
                 if (autoPeer != null) {
                     sessionEndpoint = autoPeer
                     sessionEndpointProtocol = autoScanProtocol
+                }
+                if (ok && adoptScan && scanProcess?.isAlive == true) {
+                    val probeMs = SocksProbe.probe(
+                        SCAN_SOCKS_PORT, timeoutMs = 8_000)
+                    // Psiphon: a validated MASQUE tunnel is accepted
+                    // even if probe destinations are blocked (pre-108
+                    // behaviour); Psiphon itself is traffic-tested.
+                    if (probeMs != null || engine == "psiphon") {
+                        aether = scanProcess; scanProcess = null
+                        aetherPort = SCAN_SOCKS_PORT
+                        lastProtocol = autoScanProtocol
+                        LogBus.log(LogSource.SYSTEM,
+                            "✅ اندپوینت پیدا شد و همان تونل اسکن هاپ اول ماند: " +
+                                "$autoPeer (SOCKS $SCAN_SOCKS_PORT" +
+                                (probeMs?.let { ", ترافیک واقعی ${it}ms" } ?: "") +
+                                ")؛ خروجی از داخل همین اتر وصل می‌شود")
+                        _endpointScan.value = EndpointScanState(
+                            running = false, protocol = autoScanProtocol,
+                            endpoint = autoPeer ?: "",
+                            message = "✅ اندپوینت پیدا شد و در فیلدش گذاشته شد: $autoPeer",
+                        )
+                        return true
+                    }
+                    LogBus.log(LogSource.SYSTEM,
+                        "تونل اسکن ترافیک واقعی نداشت؛ تلاش عادی ادامه پیدا می‌کند")
+                    scanProcess?.stop(); scanProcess = null
                 }
             }
             LogBus.log(LogSource.SYSTEM,
@@ -1635,6 +1675,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
 
     private suspend fun scanEndpointOnce(
         protocol: String, phase: String? = null, quick: Boolean = false,
+        keepAliveOnSuccess: Boolean = false,
     ): Boolean {
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         val scan = if (protocol == "wg") "thorough" else "ironclad"
@@ -1650,6 +1691,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             message = (if (phase != null) "$phase\n" else "") + "در حال اسکن ${protocolName(protocol)} برای بهترین اندپوینت… ($scan، ممکن است چند دقیقه طول بکشد)",
         )
         LogBus.log(LogSource.SYSTEM, "Find Best Endpoint: شروع اسکن ${protocolName(protocol)}")
+        var keepScanAlive = false
         run {
             val startedAt = System.currentTimeMillis()
             val logBaseline = LogBus.lines.value
@@ -1761,7 +1803,9 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                         }
                         delay(250)
                     }
-                    scanProcess?.stop(); scanProcess = null
+                    if (!(found != null && keepAliveOnSuccess)) {
+                        scanProcess?.stop(); scanProcess = null
+                    }
                     if (found == null && stageIndex < stages.lastIndex) {
                         LogBus.log(
                             LogSource.SYSTEM,
@@ -1791,6 +1835,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                             "بهترین اندپوینت ${protocolName(protocol)} پیدا و در فیلد خودش ذخیره شد: $found",
                     )
                     LogBus.log(LogSource.SYSTEM, "Find Best Endpoint: $found ذخیره شد")
+                    keepScanAlive = keepAliveOnSuccess
                     return true
                 } else {
                     val reason = failReason ?: "اندپوینت سالمی پیدا نشد"
@@ -1812,7 +1857,9 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 )
                 return false
             } finally {
-                scanProcess?.stop(); scanProcess = null
+                if (!keepScanAlive) {
+                    scanProcess?.stop(); scanProcess = null
+                }
             }
         }
     }
