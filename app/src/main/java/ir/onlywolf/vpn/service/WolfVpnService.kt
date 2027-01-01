@@ -372,7 +372,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             }
             if (!proxyOk) {
                 if (!tunHeld && !retrying) fail("Proxy",
-                    "پروکسی اول وصل نشد: ${probeError?.lineSequence()?.firstOrNull() ?: ""}")
+                    "پروکسی اول وصل نشد: ${probeError?.lineSequence()?.firstOrNull() ?: "chatgpt.com"}")
                 return false
             }
             // Local SOCKS5 bridge: every engine dials this, the bridge
@@ -578,7 +578,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         // broke networks where that name is filtered. Only an
         // explicit user pick is passed.
         val sni = SniCatalog.parse(prefs.getString("aether_sni", "") ?: "")
-            .firstOrNull() ?: ""
+            .firstOrNull() ?: "chatgpt.com"
         // Auto endpoint (always, no tap needed): drop the saved
         // endpoint before connecting so Aether's own scan picks
         // the best endpoint for THIS network (MCI/Irancell/WiFi)
@@ -592,8 +592,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         LogBus.log(LogSource.SYSTEM,
             "اندپوینت خودکار: بهترین اندپوینت برای این شبکه خودش پیدا و ذخیره می‌شود")
         LogBus.log(LogSource.SYSTEM,
-            if (sni.isBlank()) "SNI خودکار خود Aether (بدون اجبار دستی)"
-            else "SNI انتخابی کاربر: $sni")
+            "SNI: $sni")
         aetherPort = XrayConfig.AETHER_SOCKS_PORT
 
         data class Attempt(
