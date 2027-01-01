@@ -1721,7 +1721,13 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             .putString("aether_best_protocol", protocol)
             .putString(peerKey, best)
             .apply()
-        LogBus.log(LogSource.SYSTEM, "بهترین اندپوینت پیدا شد: $best (${protocolName(protocol)})")
+        LogBus.log(LogSource.SYSTEM, "بهترین اندپوینت پیدا و خودکار در فیلد گذاشته شد: $best (${protocolName(protocol)})")
+        _endpointScan.value = EndpointScanState(
+            running = false,
+            protocol = if (peerKey == "aether_peer_wg") "wg" else "masque",
+            endpoint = best,
+            message = "✅ اندپوینت خودکار پیدا و در فیلد گذاشته شد: $best",
+        )
     }
 
     private fun startXray(outboundJson: String, firstHopOutboundJson: String? = null) {
