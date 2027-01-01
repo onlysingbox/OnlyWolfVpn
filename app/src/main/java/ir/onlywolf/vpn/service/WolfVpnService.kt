@@ -641,7 +641,9 @@ class WolfVpnService : VpnService() {
                     if (true) {
                         aether = scanProcess; scanProcess = null
                         aetherPort = SCAN_SOCKS_PORT
-                        lastProtocol = autoScanProtocol
+                        lastProtocol = prefs.getString(
+                            "aether_last_protocol", autoScanProtocol)
+                            ?: autoScanProtocol
                         LogBus.log(LogSource.SYSTEM,
                             "✅ اندپوینت پیدا شد و همان تونل اسکن هاپ اول ماند: " +
                                 "$autoPeer (SOCKS $SCAN_SOCKS_PORT" +
@@ -707,21 +709,18 @@ class WolfVpnService : VpnService() {
         val operator = detectOperator()
         LogBus.log(LogSource.SYSTEM,
             "اپراتور شناسایی‌شده: " + when (operator) {
-                "irancell" -> "ایرانسل؛ اول WireGuard روی MASQUE با H2"
+                "irancell" -> "ایرانسل؛ همه مسیرها بررسی می‌شوند، اول MASQUE با H2"
                 "mci" -> "همراه اول؛ ترتیب قبلی"
                 else -> "نامشخص/وای‌فای؛ ترتیب قبلی"
             })
         val attempts: List<Attempt> = buildList {
             when {
                 chosen == "auto" && engine == "psiphon" -> {
-                    if (operator == "irancell") {
-                        add(Attempt("gool", sni, "h2", "balanced", 90_000,
-                            freshPeer = true, forceFragment = true,
-                            nat64 = "off", ipVersion = 6))
-                        add(Attempt("gool", sni, "h2", "balanced", 90_000,
-                            freshPeer = true, forceFragment = true,
-                            nat64 = "off"))
-                    }
+                    // Irancell auto must check ALL paths correctly,
+                    // not only WireGuard-over-MASQUE (Omid
+                    // 2027-01-01): Psiphon crosses plain MASQUE
+                    // (proven build 111), so MASQUE H2/H3 go first
+                    // and Gool is still checked after, below.
 
                     // Regression 107/108: Auto could land on
                     // Gool+NAT64-auto, which Psiphon cannot cross,
@@ -742,6 +741,9 @@ class WolfVpnService : VpnService() {
                     add(Attempt("gool", sni, "h2", "balanced", 90_000,
                         freshPeer = true, forceFragment = true,
                         nat64 = "off", ipVersion = 6))
+                    add(Attempt("gool", sni, "h2", "balanced", 90_000,
+                        freshPeer = true, forceFragment = true,
+                        nat64 = "off"))
                     addAll(masqueAttempts("h3", 6, 60_000, "balanced"))
                     add(Attempt("gool", sni, "h3", "balanced", 120_000, freshPeer = true, nat64 = "off"))
                     add(Attempt("wg", sni, "none", "balanced", 75_000,
@@ -1776,15 +1778,51 @@ class WolfVpnService : VpnService() {
                 val operator = detectOperator()
                 LogBus.log(LogSource.SYSTEM,
                     "اپراتور شناسایی‌شده: " + when (operator) {
-                        "irancell" -> "ایرانسل؛ اول WireGuard روی MASQUE با H2"
+                        "irancell" -> "ایرانسل؛ همه مسیرها بررسی می‌شوند، اول MASQUE با H2"
                         "mci" -> "همراه اول؛ ترتیب قبلی"
                         else -> "نامشخص/وای‌فای؛ ترتیب قبلی"
                     })
-                val masqueStages = if (operator == "irancell") listOf(
-                    masqueStagesBase[2], masqueStagesBase[3],
-                    masqueStagesBase[1], masqueStagesBase[0],
-                ) + masqueStagesBase.drop(4) else masqueStagesBase
-                val stages = if (quick && protocol == "wg") listOf(
+                // Irancell: check ALL paths, correctly ordered
+                // (Omid 2027-01-01: not only WireGuard-over-
+                // MASQUE). MASQUE H2 IPv6/IPv4 first (the path
+                // UAC connected on, and the one Psiphon crosses),
+                // then Gool H2, H3 turbo, Gool H3, then gfw.
+                val masqueStagesOrdered =
+                    if (operator == "irancell") listOf(
+                        masqueStagesBase[1], masqueStagesBase[0],
+                        masqueStagesBase[2], masqueStagesBase[4],
+                        masqueStagesBase[3],
+                    ) + masqueStagesBase.drop(5) else masqueStagesBase
+                // Fast + accurate: the endpoint already saved in
+                // the field is tested FIRST as a forced peer
+                // (15s). That is the same endpoint the manual
+                // button kept finding after auto gave up; testing
+                // it first is how connect used to be instant.
+                val savedPeer = validPeer(prefs.getString(
+                    if (protocol == "wg") "aether_peer_wg"
+                    else "aether_peer_masque", "") ?: "")
+                val savedStage = savedPeer?.let { peer ->
+                    val lastTransport = prefs.getString(
+                        "aether_last_transport", "") ?: ""
+                    Stage(
+                        "اندپوینت ذخیره‌شده $peer",
+                        "balanced",
+                        if (protocol == "wg") "aggressive" else "firewall",
+                        peer, 15_000,
+                        transport = if (protocol == "wg") null
+                            else lastTransport.takeIf { it == "h2" || it == "h3" }
+                                ?: if (operator == "irancell") "h2" else "h3",
+                        sniOverride = sniAt(0),
+                        ipVersion = if (peer.startsWith("[")) 6 else 4,
+                        protocolOverride =
+                            if (protocol == "masque" &&
+                                prefs.getString("aether_last_protocol", "") == "gool" &&
+                                engine != "psiphon") "gool" else null,
+                    )
+                }
+                val masqueStages =
+                    listOfNotNull(savedStage) + masqueStagesOrdered
+                val stagesRaw = if (quick && protocol == "wg") listOf(
                     Stage("اندپوینت ثابت‌شده IPv4 ـ 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 25_000),
                     // Endpoint is hard to find: test IPv6 AND IPv4.
                     Stage("اسکن WireGuard روی IPv6 + نویز aggressive", "balanced", "aggressive", null, 30_000, ipVersion = 6),
@@ -1805,9 +1843,24 @@ class WolfVpnService : VpnService() {
                     Stage("اسکن thorough IPv6 + نویز aggressive", "thorough", "aggressive", null, 40_000, ipVersion = 6),
                     Stage("اسکن thorough IPv4 + نویز aggressive", "thorough", "aggressive", null, 40_000),
                 ) else masqueStages
+                val stages = if (protocol == "wg")
+                    listOfNotNull(savedStage) +
+                        stagesRaw.filter { it.peer != savedPeer }
+                    else stagesRaw
                 var found: String? = null
                 var failReason: String? = null
-                for ((stageIndex, stage) in stages.withIndex()) {
+                // Auto must not give up after one pass and force
+                // a manual tap (Omid 2027-01-01: manual then
+                // finds the same endpoint). The first pass warms
+                // Aether's gateway cache, so auto runs a second
+                // pass over the main stages itself.
+                val passes = if (quick) 2 else 1
+                for (pass in 1..passes) {
+                if (found != null) break
+                if (pass > 1) LogBus.log(LogSource.SYSTEM,
+                    "اندپوینت خودکار دور اول پیدا نشد؛ دور دوم با کش گرم ادامه دارد، دستی لازم نیست")
+                val passStages = if (pass == 1) stages else stages.take(6)
+                for ((stageIndex, stage) in passStages.withIndex()) {
                     if (found != null) break
                     val stageBaseline = LogBus.lines.value
                     val stageStart = System.currentTimeMillis()
@@ -1886,6 +1939,7 @@ class WolfVpnService : VpnService() {
                         )
                         delay(300)
                     }
+                }
                 }
                 if (found == null && failReason == null) {
                     failReason = "هیچ‌کدام از ${stages.size} مرحله (اسکن‌ها + پورت‌های " +
