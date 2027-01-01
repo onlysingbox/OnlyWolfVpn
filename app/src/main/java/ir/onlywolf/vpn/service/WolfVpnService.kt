@@ -615,24 +615,22 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             if (chosen == "wg" || chosen == "gool-classic") "wg" else "masque"
         var autoPeer: String? = null
         if (prefs.getBoolean("aether_endpoint_auto", true)) {
-            // Both fields, sequentially: protocol needed for this
-            // connect first, then the other (Omid: only MASQUE was
-            // found, WireGuard never). Quick bounded stages.
-            val otherProtocol = if (autoScanProtocol == "wg") "masque" else "wg"
-            for (proto in listOf(autoScanProtocol, otherProtocol)) {
-                LogBus.log(LogSource.SYSTEM,
-                    "اندپوینت خودکار: مثل دکمه دستی بهترین ${protocolName(proto)} اسکن می‌شود…")
-                val ok = scanEndpointOnce(proto, quick = true)
-                val foundPeer = if (ok) validPeer(prefs.getString(
-                    if (proto == "wg") "aether_peer_wg"
-                    else "aether_peer_masque", "") ?: "") else null
-                LogBus.log(LogSource.SYSTEM,
-                    if (foundPeer != null)
-                        "✅ اندپوینت ${protocolName(proto)} پیدا شد و در فیلدش گذاشته شد: $foundPeer"
-                    else
-                        "اندپوینت ${protocolName(proto)} پیدا نشد")
-                if (proto == autoScanProtocol) autoPeer = foundPeer
-            }
+            // Only the protocol this connection needs is scanned.
+            // Scanning the other field too burned up to another
+            // minute before connecting (Omid 2027-01-01: once an
+            // endpoint is found and connected, stop searching).
+            // The manual buttons still scan either field on demand.
+            LogBus.log(LogSource.SYSTEM,
+                "اندپوینت خودکار: مثل دکمه دستی بهترین ${protocolName(autoScanProtocol)} اسکن می‌شود…")
+            val ok = scanEndpointOnce(autoScanProtocol, quick = true)
+            autoPeer = if (ok) validPeer(prefs.getString(
+                if (autoScanProtocol == "wg") "aether_peer_wg"
+                else "aether_peer_masque", "") ?: "") else null
+            LogBus.log(LogSource.SYSTEM,
+                if (autoPeer != null)
+                    "✅ اندپوینت ${protocolName(autoScanProtocol)} پیدا شد و در فیلدش گذاشته شد: $autoPeer؛ جستجو متوقف شد و اتصال شروع می‌شود"
+                else
+                    "اندپوینت ${protocolName(autoScanProtocol)} پیدا نشد")
             LogBus.log(LogSource.SYSTEM,
                 if (autoPeer != null)
                     "✅ اندپوینت خودکار پیدا و در فیلد گذاشته شد: $autoPeer"
@@ -680,8 +678,11 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // while MASQUE H3 carried Psiphon DE fine
                     // before. For Psiphon output stay on proven
                     // MASQUE H3 (more SNIs, longer), NAT64 off.
-                    addAll(masqueAttempts("h3", 1, 90_000, "balanced"))
-                    addAll(masqueAttempts("h2", 1, 90_000))
+                    // Irancell + Psiphon (Omid log 2027-01-01):
+                    // H3 hunting stalls there while H2/TCP is the
+                    // path that answers, so H2 goes first.
+                    addAll(masqueAttempts("h2", 1, 60_000))
+                    addAll(masqueAttempts("h3", 1, 60_000, "balanced"))
                     add(Attempt("gool", sni, "h3", "balanced", 120_000, nat64 = "off"))
                     add(Attempt("wg", sni, "none", "balanced", 75_000,
                         freshPeer = true, noize = "aggressive"))
@@ -844,6 +845,8 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                             "بهترین SNI این شبکه: ${attempt.sni}")
                     }
                     lastProtocol = protocol
+                    LogBus.log(LogSource.SYSTEM,
+                        "✅ وصل شد؛ جستجوی اندپوینت متوقف شد")
                     return true
                 }
                 LogBus.log(LogSource.SYSTEM,
@@ -1602,26 +1605,33 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     val label: String, val scan: String,
                     val noize: String?, val peer: String?,
                     val timeoutMs: Long,
+                    val transport: String? = null,
                 )
                 val stages = if (quick && protocol == "wg") listOf(
-                    Stage("اندپوینت ثابت‌شده 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 15_000),
-                    Stage("اسکن سریع aggressive", "balanced", "aggressive", null, 35_000),
-                    Stage("اسکن سریع balanced", "balanced", "balanced", null, 30_000),
+                    Stage("اندپوینت ثابت‌شده 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 10_000),
+                    Stage("اسکن سریع aggressive", "balanced", "aggressive", null, 25_000),
+                    Stage("اسکن سریع balanced", "balanced", "balanced", null, 20_000),
+                ) else if (quick && engine == "psiphon") listOf(
+                    // Irancell: H2/TCP answers where H3 hunting
+                    // stalls; H3 stages remain as fallback.
+                    Stage("اسکن سریع H2", "balanced", null, null, 18_000, "h2"),
+                    Stage("اسکن turbo سریع H3", "turbo", null, null, 15_000, "h3"),
+                    Stage("اسکن balanced H3", "balanced", null, null, 25_000, "h3"),
                 ) else if (quick) listOf(
-                    Stage("اسکن turbo سریع", "turbo", null, null, 20_000),
-                    Stage("اسکن balanced", "balanced", null, null, 35_000),
+                    Stage("اسکن turbo سریع", "turbo", null, null, 15_000),
+                    Stage("اسکن balanced", "balanced", null, null, 25_000),
                 ) else if (protocol == "wg") listOf(
-                    Stage("اندپوینت ثابت‌شده 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 15_000),
-                    Stage("اسکن balanced + نویز aggressive", "balanced", "aggressive", null, 40_000),
-                    Stage("اسکن balanced + نویز balanced", "balanced", "balanced", null, 40_000),
-                    Stage("پورت 443 روی 162.159.198.1", "balanced", "aggressive", "162.159.198.1:443", 12_000),
-                    Stage("پورت 53 روی 188.114.98.1", "balanced", "aggressive", "188.114.98.1:53", 12_000),
-                    Stage("پورت 123 روی 188.114.99.1", "balanced", "aggressive", "188.114.99.1:123", 12_000),
-                    Stage("پورت 2408 روی 162.159.199.1", "balanced", "aggressive", "162.159.199.1:2408", 12_000),
-                    Stage("اسکن thorough + نویز aggressive", "thorough", "aggressive", null, 50_000),
+                    Stage("اندپوینت ثابت‌شده 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 10_000),
+                    Stage("اسکن balanced + نویز aggressive", "balanced", "aggressive", null, 30_000),
+                    Stage("اسکن balanced + نویز balanced", "balanced", "balanced", null, 30_000),
+                    Stage("پورت 443 روی 162.159.198.1", "balanced", "aggressive", "162.159.198.1:443", 10_000),
+                    Stage("پورت 53 روی 188.114.98.1", "balanced", "aggressive", "188.114.98.1:53", 10_000),
+                    Stage("پورت 123 روی 188.114.99.1", "balanced", "aggressive", "188.114.99.1:123", 10_000),
+                    Stage("پورت 2408 روی 162.159.199.1", "balanced", "aggressive", "162.159.199.1:2408", 10_000),
+                    Stage("اسکن thorough + نویز aggressive", "thorough", "aggressive", null, 40_000),
                 ) else listOf(
-                    Stage("اسکن turbo سریع", "turbo", null, null, 20_000),
-                    Stage("اسکن balanced", "balanced", null, null, 40_000),
+                    Stage("اسکن turbo سریع", "turbo", null, null, 15_000),
+                    Stage("اسکن balanced", "balanced", null, null, 30_000),
                 )
                 var found: String? = null
                 var failReason: String? = null
@@ -1634,7 +1644,8 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                         "Find Best Endpoint مرحله ${stageIndex + 1}/${stages.size}: ${stage.label}",
                     )
                     scanProcess = startAether(
-                        protocol, stage.scan, sni, transport, fragment,
+                        protocol, stage.scan, sni, stage.transport ?: transport,
+                        fragment || stage.transport == "h2",
                         bindPort = SCAN_SOCKS_PORT,
                         useFixedPeer = false,
                         quickReconnect = false,
@@ -1667,7 +1678,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                             protocol,
                         )
                         if (validated != null) { found = validated; break }
-                        val ms = if ((System.currentTimeMillis() - stageStart) % 4_000 < 600)
+                        val ms = if ((System.currentTimeMillis() - stageStart) % 2_000 < 300)
                             SocksProbe.probe(SCAN_SOCKS_PORT, timeoutMs = 800) else null
                         if (ms != null) {
                             found = parseEndpoint(protocol, stageBaseline) ?: stage.peer
@@ -1676,7 +1687,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                             }
                             break
                         }
-                        delay(500)
+                        delay(250)
                     }
                     scanProcess?.stop(); scanProcess = null
                     if (found == null && stageIndex < stages.lastIndex) {
@@ -1684,7 +1695,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                             LogSource.SYSTEM,
                             "مرحله ${stage.label} جواب نداد؛ مرحله بعدی…",
                         )
-                        delay(1_000)
+                        delay(300)
                     }
                 }
                 if (found == null && failReason == null) {
