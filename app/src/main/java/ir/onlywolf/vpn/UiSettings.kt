@@ -202,66 +202,6 @@ fun SettingsScreen(
             )
         }
 
-        if (section == "input") {
-        SettingsCard(palette) {
-            Column {
-                Text(strings.endpointTitle, color = palette.text, fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(6.dp))
-                Text(if (fa) "🤖 اولویت با خودکار است؛ هنگام کانکت بهترین اندپوینت خودش پیدا و در فیلد گذاشته می‌شود. دکمه‌ها فقط برای پیدا کردن دستی‌اند"
-                     else "🤖 Automatic first: on connect the best endpoint is found and placed itself. Buttons are only for manual search",
-                    color = palette.subText, fontSize = 12.sp)
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()) {
-                    Text(if (fa) "🤖 اندپوینت خودکار" else "🤖 Auto endpoint",
-                        color = palette.text, fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f))
-                    Switch(checked = endpointAuto,
-                        onCheckedChange = onEndpointAutoChange)
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(value = peerMasque, onValueChange = {},
-                    label = { Text(strings.masqueEndpoint) }, singleLine = true,
-                    readOnly = true, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(value = peerWg, onValueChange = {},
-                    label = { Text(strings.wgEndpoint) }, singleLine = true,
-                    readOnly = true, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(10.dp))
-                Row(modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { onFindBest("masque") },
-                        enabled = !endpointScan.running, modifier = Modifier.weight(1f)) {
-                        Text(if (fa) "⚡ بهترین MASQUE" else "⚡ Best MASQUE")
-                    }
-                    OutlinedButton(onClick = { onFindBest("wg") },
-                        enabled = !endpointScan.running, modifier = Modifier.weight(1f)) {
-                        Text(if (fa) "⚡ بهترین WireGuard" else "⚡ Best WireGuard")
-                    }
-                }
-                if (endpointScan.message.isNotBlank()) {
-                    Spacer(Modifier.height(10.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (endpointScan.running) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Cyan)
-                            Spacer(Modifier.size(8.dp))
-                        }
-                        Text(endpointScan.message,
-                            color = if (endpointScan.endpoint.isNotBlank()) Green else palette.text,
-                            fontSize = 13.sp)
-                    }
-                }
-                if (endpointScan.running) {
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(onClick = onCancelFindBest,
-                        modifier = Modifier.fillMaxWidth()) { Text(strings.cancel) }
-                }
-            }
-        }
-        }
-
         if (section == "settings") {
         SettingsCard(palette) {
             Row(
@@ -699,6 +639,68 @@ fun SettingsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChoiceChip(palette, "stealth", aetherScan == "stealth") { onScanChange("stealth") }
                     ChoiceChip(palette, "ironclad", aetherScan == "ironclad") { onScanChange("ironclad") }
+                }
+            }
+        }
+        }
+
+
+        // Endpoint auto at the END of Input settings, like before.
+        if (section == "input") {
+        SettingsCard(palette) {
+            Column {
+                Text(strings.endpointTitle, color = palette.text, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text(if (fa) "🤖 اولویت با خودکار است؛ هنگام کانکت بهترین اندپوینت خودش پیدا و در فیلد گذاشته می‌شود. دکمه‌ها فقط برای پیدا کردن دستی‌اند"
+                     else "🤖 Automatic first: on connect the best endpoint is found and placed itself. Buttons are only for manual search",
+                    color = palette.subText, fontSize = 12.sp)
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()) {
+                    Text(if (fa) "🤖 اندپوینت خودکار" else "🤖 Auto endpoint",
+                        color = palette.text, fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f))
+                    Switch(checked = endpointAuto,
+                        onCheckedChange = onEndpointAutoChange)
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(value = peerMasque, onValueChange = {},
+                    label = { Text(strings.masqueEndpoint) }, singleLine = true,
+                    readOnly = true, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(value = peerWg, onValueChange = {},
+                    label = { Text(strings.wgEndpoint) }, singleLine = true,
+                    readOnly = true, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(10.dp))
+                Row(modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { onFindBest("masque") },
+                        enabled = !endpointScan.running, modifier = Modifier.weight(1f)) {
+                        Text(if (fa) "⚡ بهترین MASQUE" else "⚡ Best MASQUE")
+                    }
+                    OutlinedButton(onClick = { onFindBest("wg") },
+                        enabled = !endpointScan.running, modifier = Modifier.weight(1f)) {
+                        Text(if (fa) "⚡ بهترین WireGuard" else "⚡ Best WireGuard")
+                    }
+                }
+                if (endpointScan.message.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (endpointScan.running) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Cyan)
+                            Spacer(Modifier.size(8.dp))
+                        }
+                        Text(endpointScan.message,
+                            color = if (endpointScan.endpoint.isNotBlank()) Green else palette.text,
+                            fontSize = 13.sp)
+                    }
+                }
+                if (endpointScan.running) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(onClick = onCancelFindBest,
+                        modifier = Modifier.fillMaxWidth()) { Text(strings.cancel) }
                 }
             }
         }
