@@ -1774,6 +1774,20 @@ class WolfVpnService : VpnService() {
                     Stage("H2 + فرگمنت + نویز gfw", "balanced", "gfw", null, 25_000, "h2", sniAt(1)),
                     Stage("H3 balanced + نویز gfw", "balanced", "gfw", null, 25_000, "h3", sniAt(1)),
                     Stage("H2 ironclad + نویز gfw", "ironclad", "gfw", null, 45_000, "h2", sniAt(2)),
+                    // Expanded Iran-filtering ranges, LAST so the
+                    // fast proven path is untouched (expanding the
+                    // early scan broke it in build 132). Seeds are
+                    // Aether's own documented MASQUE ranges:
+                    // DoH 162.159.36/46, WARP+ 162.159.199,
+                    // 162.159.204, WG 188.114.96-99, and IPv6
+                    // 2606:4700:103::1 / d0 / d1 gateways.
+                    Stage("رنج گسترده IPv4 ـ 162.159.36.1:443 H2", "balanced", "firewall", "162.159.36.1:443", 12_000, "h2", sniAt(0)),
+                    Stage("رنج گسترده IPv4 ـ 162.159.46.1:443 H2", "balanced", "firewall", "162.159.46.1:443", 12_000, "h2", sniAt(0)),
+                    Stage("رنج گسترده IPv4 ـ 162.159.204.1:443 H2", "balanced", "firewall", "162.159.204.1:443", 12_000, "h2", sniAt(0)),
+                    Stage("رنج گسترده IPv4 ـ 162.159.199.2:443 H2", "balanced", "firewall", "162.159.199.2:443", 12_000, "h2", sniAt(0)),
+                    Stage("رنج گسترده IPv6 ـ [2606:4700:103::1]:443 H2", "balanced", "firewall", "[2606:4700:103::1]:443", 15_000, "h2", sniAt(0), ipVersion = 6),
+                    Stage("رنج گسترده IPv6 ـ [2606:4700:d0::a29f:c602]:443 H2", "balanced", "firewall", "[2606:4700:d0::a29f:c602]:443", 12_000, "h2", sniAt(0), ipVersion = 6),
+                    Stage("رنج گسترده IPv6 ـ [2606:4700:d1::a29f:c602]:443 H2", "balanced", "firewall", "[2606:4700:d1::a29f:c602]:443", 12_000, "h2", sniAt(0), ipVersion = 6),
                 )
                 val operator = detectOperator()
                 LogBus.log(LogSource.SYSTEM,
