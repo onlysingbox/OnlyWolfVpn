@@ -562,7 +562,14 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         if (!tunHeld) {
             setState(ConnectionState.StartingTun)
             if (!startTun(tunPort)) {
-                fail("TUN", "ساخت اینترفیس VPN ناموفق بود")
+                // Do NOT fail()/stopSelf here: the connect loop
+                // retries runStages, and a stopped service left the
+                // UI stuck on TUN forever. Close the half-open TUN
+                // and let the retry rebuild it cleanly.
+                LogBus.log(LogSource.TUN,
+                    "ساخت TUN ناموفق بود؛ تلاش بعدی خودکار از اول ساخته می‌شود")
+                runCatching { tproxy?.TProxyStopService() }; tproxy = null
+                runCatching { tunFd?.close() }; tunFd = null
                 return false
             }
         }
@@ -601,8 +608,11 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         // --masque-sni is omitted; forcing one name (chatgpt.com)
         // broke networks where that name is filtered. Only an
         // explicit user pick is passed.
-        val sni = SniCatalog.parse(prefs.getString("aether_sni", "") ?: "")
-            .firstOrNull() ?: "chatgpt.com"
+        // Good builds 106-115 rotated the SNI pool across attempts
+        // (user pick / chatgpt.com first). Pinning every attempt to
+        // one SNI broke Aether where that name is filtered.
+        val sniPool = SniCatalog.pool(prefs.getString("aether_sni", "") ?: "")
+        val sni = sniPool.first()
         // Auto endpoint = EXACTLY the manual Best MASQUE/WireGuard
         // button (Omid 2027-01-01: manual finds it and connects,
         // auto did not). The old auto path only deleted the saved
@@ -694,9 +704,9 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         )
         fun masqueAttempts(tr: String, count: Int, timeout: Long,
             scanMode: String = "balanced") =
-            (1..count).map {
-                Attempt("masque", sni, tr, scanMode, timeout,
-                    freshPeer = true, forceFragment = tr == "h2")
+            sniPool.take(count).map {
+                Attempt("masque", it, tr, scanMode, timeout,
+                    freshPeer = tr == "h2", forceFragment = tr == "h2")
             }
         // CluvexStudio Aether way (Omid 2027-01-01): ONE Aether
         // process, no parallel race, no separate pre-scan, no
@@ -714,8 +724,8 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // Irancell + Psiphon (Omid log 2027-01-01):
                     // H3 hunting stalls there while H2/TCP is the
                     // path that answers, so H2 goes first.
-                    addAll(masqueAttempts("h2", 1, 60_000))
-                    addAll(masqueAttempts("h3", 1, 60_000, "balanced"))
+                    addAll(masqueAttempts("h2", 2, 60_000))
+                    addAll(masqueAttempts("h3", 6, 60_000, "balanced"))
                     add(Attempt("gool", sni, "h3", "balanced", 120_000, nat64 = "off"))
                     add(Attempt("wg", sni, "none", "balanced", 75_000,
                         freshPeer = true, noize = "aggressive"))
@@ -724,8 +734,8 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // Same presets that connect manually, in order:
                     // Fast (H3 turbo) -> Anti-DPI (H2+fragment) ->
                     // Gool -> WireGuard -> Classic.
-                    addAll(masqueAttempts("h3", 1, 90_000, "balanced"))
-                    addAll(masqueAttempts("h2", 1, 90_000))
+                    addAll(masqueAttempts("h3", 6, 60_000, "balanced"))
+                    addAll(masqueAttempts("h2", 2, 60_000))
                     add(Attempt("gool", sni, "h3", "balanced", 120_000))
                     add(Attempt("gool", sni, "h3", "balanced", 120_000, nat64 = "off"))
                     add(Attempt("wg", sni, "none", "balanced", 75_000,
@@ -740,8 +750,8 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // first with SNI rotation, then H2 across
                     // several SNIs AND seed endpoints with a longer
                     // 60s window each (fresh scan, no pinned peer).
-                    addAll(masqueAttempts("h3", 1, 90_000))
-                    addAll(masqueAttempts("h2", 1, 90_000))
+                    addAll(masqueAttempts("h3", 4, 60_000))
+                    addAll(masqueAttempts("h2", 4, 60_000))
                     if (fallback) {
                         add(Attempt("gool", sni, "h3", "balanced", 120_000))
                         add(Attempt("wg", sni, "none", "balanced", 75_000,
@@ -751,8 +761,8 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 chosen == "masque" -> {
                     if (transport == "auto") {
                         // Auto transport: H3 first, H2+fragment next.
-                        addAll(masqueAttempts("h3", 1, 90_000))
-                        addAll(masqueAttempts("h2", 1, 90_000))
+                        addAll(masqueAttempts("h3", 4, 60_000))
+                        addAll(masqueAttempts("h2", 4, 60_000))
                     } else {
                         addAll(masqueAttempts(
                             if (transport == "none") "h3" else transport, 1, 90_000))
@@ -821,8 +831,8 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 protocol, attempt.scan, attempt.sni, attempt.transport,
                 fragment || attempt.forceFragment ||
                     protocol == "wg" || protocol == "gool-classic",
-                useFixedPeer = false,
-                quickReconnect = peerForAttempt == null,
+                useFixedPeer = peerForAttempt == null && !attempt.freshPeer,
+                quickReconnect = if (attempt.freshPeer) false else null,
                 noizeOverride = attempt.noize,
                 peerOverride = peerForAttempt,
                 nat64Override = attempt.nat64,
@@ -917,6 +927,10 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             aether?.stop(); aether = null
             delay(1_000)
         }
+        // Every attempt failed: the pinned session endpoint is dead
+        // on this network. Clear it so recovery/retry fresh-scans
+        // instead of reusing it forever (stuck TUN/reconnecting).
+        sessionEndpoint = null; sessionEndpointProtocol = null
         return false
     }
 
@@ -2170,6 +2184,11 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         tproxy = tp
         val ok = tp.TProxyStartService(hevConfig.absolutePath, fd.fd)
         LogBus.log(LogSource.TUN, "hev TProxyStartService -> $ok")
+        if (!ok) {
+            runCatching { fd.close() }
+            if (tunFd === fd) tunFd = null
+            tproxy = null
+        }
         return ok
     }
 
