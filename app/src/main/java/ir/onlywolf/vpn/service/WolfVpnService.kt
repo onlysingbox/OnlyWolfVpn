@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.net.wifi.WifiManager
+import android.telephony.TelephonyManager
 import android.content.Context
 import ir.onlywolf.vpn.MainActivity
 import ir.onlywolf.vpn.R
@@ -748,9 +749,25 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         // pinned endpoint. Aether itself scans, validates real
         // traffic, picks the best endpoint for this network and
         // reconnects on its own. Endpoint is fully automatic.
+        val operator = detectOperator()
+        LogBus.log(LogSource.SYSTEM,
+            "اپراتور شناسایی‌شده: " + when (operator) {
+                "irancell" -> "ایرانسل؛ اول WireGuard روی MASQUE با H2"
+                "mci" -> "همراه اول؛ ترتیب قبلی"
+                else -> "نامشخص/وای‌فای؛ ترتیب قبلی"
+            })
         val attempts: List<Attempt> = buildList {
             when {
                 chosen == "auto" && engine == "psiphon" -> {
+                    if (operator == "irancell") {
+                        add(Attempt("gool", sni, "h2", "balanced", 90_000,
+                            freshPeer = true, forceFragment = true,
+                            nat64 = "off", ipVersion = 6))
+                        add(Attempt("gool", sni, "h2", "balanced", 90_000,
+                            freshPeer = true, forceFragment = true,
+                            nat64 = "off"))
+                    }
+
                     // Regression 107/108: Auto could land on
                     // Gool+NAT64-auto, which Psiphon cannot cross,
                     // while MASQUE H3 carried Psiphon DE fine
@@ -776,6 +793,14 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                         freshPeer = true, noize = "aggressive"))
                 }
                 chosen == "auto" -> {
+                    if (operator == "irancell") {
+                        add(Attempt("gool", sni, "h2", "balanced", 90_000,
+                            freshPeer = true, forceFragment = true,
+                            nat64 = "off", ipVersion = 6))
+                        add(Attempt("gool", sni, "h2", "balanced", 90_000,
+                            freshPeer = true, forceFragment = true,
+                            nat64 = "off"))
+                    }
                     // Same presets that connect manually, in order:
                     // Fast (H3 turbo) -> Anti-DPI (H2+fragment) ->
                     // Gool -> WireGuard -> Classic.
@@ -1565,6 +1590,27 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         }
     }
 
+    /** Auto-detect operator: Irancell (43235) vs MCI (43211).
+     *  No permission needed for operator name/code. Unknown/Wi-Fi
+     *  keeps the existing MCI-proven order. */
+    private fun detectOperator(): String {
+        return try {
+            val tm = getSystemService(Context.TELEPHONY_SERVICE)
+                as? TelephonyManager ?: return "unknown"
+            val code = tm.networkOperator.orEmpty() +
+                " " + tm.simOperator.orEmpty()
+            val name = (tm.networkOperatorName.orEmpty() + " " +
+                tm.simOperatorName.orEmpty()).lowercase()
+            when {
+                "43235" in code || "irancell" in name ||
+                    "mtn" in name || "ایرانسل" in name -> "irancell"
+                "43211" in code || "mci" in name ||
+                    "hamrah" in name || "همراه" in name -> "mci"
+                else -> "unknown"
+            }
+        } catch (e: Exception) { "unknown" }
+    }
+
     private fun identityExists(protocol: String): Boolean {
         // ALL required identity files must exist. The old any() check
         // saw the (working) MASQUE identity and skipped Gool
@@ -1752,7 +1798,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                 // verification could finish (log 2027-01-01:
                 // balanced 2100 candidates, no clean endpoint,
                 // then turbo).
-                val masqueStages = listOf(
+                val masqueStagesBase = listOf(
                     Stage("H2 + فرگمنت (chatgpt.com)", "balanced", "firewall", null, 25_000, "h2", sniAt(0)),
                     // UAC SNI Spoofer on Irancell connected via
                     // IPv6 + H2 (Omid 2027-01-01). Second stage:
@@ -1768,6 +1814,17 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     Stage("H3 balanced + نویز gfw", "balanced", "gfw", null, 30_000, "h3", sniAt(1)),
                     Stage("H2 ironclad + نویز gfw", "ironclad", "gfw", null, 60_000, "h2", sniAt(2)),
                 )
+                val operator = detectOperator()
+                LogBus.log(LogSource.SYSTEM,
+                    "اپراتور شناسایی‌شده: " + when (operator) {
+                        "irancell" -> "ایرانسل؛ اول WireGuard روی MASQUE با H2"
+                        "mci" -> "همراه اول؛ ترتیب قبلی"
+                        else -> "نامشخص/وای‌فای؛ ترتیب قبلی"
+                    })
+                val masqueStages = if (operator == "irancell") listOf(
+                    masqueStagesBase[2], masqueStagesBase[3],
+                    masqueStagesBase[1], masqueStagesBase[0],
+                ) + masqueStagesBase.drop(4) else masqueStagesBase
                 val stages = if (quick && protocol == "wg") listOf(
                     Stage("اندپوینت ثابت‌شده 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 25_000),
                     Stage("اسکن سریع aggressive", "balanced", "aggressive", null, 25_000),
