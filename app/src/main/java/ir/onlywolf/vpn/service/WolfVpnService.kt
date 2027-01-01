@@ -735,7 +735,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
             scanMode: String = "balanced") =
             sniPool.take(count).map {
                 Attempt("masque", it, tr, scanMode, timeout,
-                    freshPeer = tr == "h2", forceFragment = tr == "h2")
+                    freshPeer = true, forceFragment = tr == "h2")
             }
         // CluvexStudio Aether way (Omid 2027-01-01): ONE Aether
         // process, no parallel race, no separate pre-scan, no
@@ -755,7 +755,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // path that answers, so H2 goes first.
                     addAll(masqueAttempts("h2", 2, 60_000))
                     addAll(masqueAttempts("h3", 6, 60_000, "balanced"))
-                    add(Attempt("gool", sni, "h3", "balanced", 120_000, nat64 = "off"))
+                    add(Attempt("gool", sni, "h3", "balanced", 120_000, freshPeer = true, nat64 = "off"))
                     add(Attempt("wg", sni, "none", "balanced", 75_000,
                         freshPeer = true, noize = "aggressive"))
                 }
@@ -765,12 +765,12 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // Gool -> WireGuard -> Classic.
                     addAll(masqueAttempts("h3", 6, 60_000, "balanced"))
                     addAll(masqueAttempts("h2", 2, 60_000))
-                    add(Attempt("gool", sni, "h3", "balanced", 120_000))
-                    add(Attempt("gool", sni, "h3", "balanced", 120_000, nat64 = "off"))
+                    add(Attempt("gool", sni, "h3", "balanced", 120_000, freshPeer = true))
+                    add(Attempt("gool", sni, "h3", "balanced", 120_000, freshPeer = true, nat64 = "off"))
                     add(Attempt("wg", sni, "none", "balanced", 75_000,
                         freshPeer = true, noize = "aggressive"))
                     add(Attempt("gool-classic", sni, "none", "balanced",
-                        120_000, noize = "aggressive"))
+                        120_000, freshPeer = true, noize = "aggressive"))
                 }
                 chosen == "masque" && transport == "h2" -> {
                     // Anti-DPI log (build 103): H2 TCP to a forced
@@ -782,7 +782,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     addAll(masqueAttempts("h3", 4, 60_000))
                     addAll(masqueAttempts("h2", 4, 60_000))
                     if (fallback) {
-                        add(Attempt("gool", sni, "h3", "balanced", 120_000))
+                        add(Attempt("gool", sni, "h3", "balanced", 120_000, freshPeer = true))
                         add(Attempt("wg", sni, "none", "balanced", 75_000,
                             freshPeer = true, noize = "aggressive"))
                     }
@@ -803,9 +803,9 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     // Gool first with NAT64 off if NAT64 breaks it.
                     val fastMode = transport == "h3" && scanPref == "turbo"
                     if (fallback && !fastMode) {
-                        add(Attempt("gool", sni, "h3", "balanced", 120_000))
+                        add(Attempt("gool", sni, "h3", "balanced", 120_000, freshPeer = true))
                         add(Attempt("gool", sni, "h3", "balanced", 120_000,
-                            nat64 = "off"))
+                            freshPeer = true, nat64 = "off"))
                         add(Attempt("wg", sni, "none", "balanced", 75_000,
                             freshPeer = true, noize = "aggressive"))
                     }
@@ -822,11 +822,12 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                         freshPeer = true, noize = "aggressive"))
                     if (fallback) {
                         addAll(masqueAttempts("h3", 1, 90_000))
-                        add(Attempt("gool", sni, "h3", "balanced", 120_000))
+                        add(Attempt("gool", sni, "h3", "balanced", 120_000, freshPeer = true))
                     }
                 }
                 else -> {
                     add(Attempt(chosen, sni, transport, scan, 150_000,
+                        freshPeer = true,
                         noize = if (chosen == "gool-classic") "aggressive" else null))
                     add(Attempt(chosen, sni, transport, "thorough", 150_000,
                         freshPeer = true,
@@ -1717,7 +1718,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     val transport: String? = null,
                 )
                 val stages = if (quick && protocol == "wg") listOf(
-                    Stage("اندپوینت ثابت‌شده 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 10_000),
+                    Stage("اندپوینت ثابت‌شده 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 25_000),
                     Stage("اسکن سریع aggressive", "balanced", "aggressive", null, 25_000),
                     Stage("اسکن سریع balanced", "balanced", "balanced", null, 20_000),
                 ) else if (quick && engine == "psiphon") listOf(
@@ -1730,7 +1731,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
                     Stage("اسکن turbo سریع", "turbo", null, null, 15_000),
                     Stage("اسکن balanced", "balanced", null, null, 25_000),
                 ) else if (protocol == "wg") listOf(
-                    Stage("اندپوینت ثابت‌شده 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 10_000),
+                    Stage("اندپوینت ثابت‌شده 188.114.99.210:1180", "balanced", "aggressive", "188.114.99.210:1180", 25_000),
                     Stage("اسکن balanced + نویز aggressive", "balanced", "aggressive", null, 30_000),
                     Stage("اسکن balanced + نویز balanced", "balanced", "balanced", null, 30_000),
                     Stage("پورت 443 روی 162.159.198.1", "balanced", "aggressive", "162.159.198.1:443", 10_000),
@@ -2636,7 +2637,7 @@ class WolfVpnService : VpnService(), com.tim.openvpn.service.IOpenVPNService {
         private const val AETHER_TIMEOUT_MS = 180_000L
         private const val AETHER_FALLBACK_TIMEOUT_MS = 90_000L
         private const val AETHER_GOOL_TIMEOUT_MS = 150_000L
-        private const val DEFAULT_SNI = "www.cloudflare.com"
+        private const val DEFAULT_SNI = "chatgpt.com"
         private const val XRAY_TIMEOUT_MS = 90_000L
         private const val SCAN_SOCKS_PORT = 1821
         private const val SCAN_TIMEOUT_MS = 90_000L

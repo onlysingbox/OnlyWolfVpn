@@ -77,7 +77,7 @@ object SniCatalog {
         .distinct()
         .take(64)
 
-    /** User picks first, then the curated catalog. */
+    /** chatgpt.com is the default/first SNI (Omid); user picks next. */
     fun pool(userRaw: String): List<String> =
-        (parse(userRaw) + domains).distinct().take(64)
+        (listOf("chatgpt.com") + parse(userRaw) + domains).distinct().take(64)
 }

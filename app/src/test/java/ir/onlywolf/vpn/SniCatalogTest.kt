@@ -21,8 +21,9 @@ class SniCatalogTest {
         assertEquals(emptyList<String>(), SniCatalog.parse(""))
     }
 
-    @Test fun userPickStaysFirstInPool() {
-        assertEquals("www.digikala.com", SniCatalog.pool("www.digikala.com").first())
+    @Test fun chatgptIsDefaultFirstInPool() {
+        assertEquals("chatgpt.com", SniCatalog.pool("www.cloudflare.com").first())
         assertEquals("chatgpt.com", SniCatalog.pool("").first())
+        assertTrue("www.digikala.com" in SniCatalog.pool("www.digikala.com"))
     }
 }
