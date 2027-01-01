@@ -290,10 +290,8 @@ fun SettingsScreen(
                                     "aether_last_transport", "") ?: "") + ")"
                         } else aetherProtocol) +
                         (if (fa) " | ترنسپورت: " else " | Transport: ") + aetherTransport +
-                        (if (fa) " | اسکن: " else " | Scan: ") + aetherScan + "
-" +
-                        "SNI: " + shownSni + "
-" +
+                        (if (fa) " | اسکن: " else " | Scan: ") + aetherScan + "\n" +
+                        "SNI: " + shownSni + "\n" +
                         (if (fa) "اندپوینت انتخاب‌شده: " else "Selected endpoint: ") +
                         shownEndpoint.ifBlank { if (fa) "هنگام کانکت پیدا می‌شود" else "found on Connect" },
                         color = palette.subText, fontSize = 13.sp)
